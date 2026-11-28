@@ -32,6 +32,7 @@
 #include "lib.h"
 #include "pl_env.h"
 #include "ui_curses.h"
+#include "speed.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -96,6 +97,7 @@ double replaygain_preamp = 0.0;
 int soft_vol;
 int soft_vol_l;
 int soft_vol_r;
+double playback_speed = 1.0;
 
 static sample_format_t buffer_sf;
 static CHANNEL_MAP(buffer_channel_map);
@@ -113,6 +115,7 @@ static pthread_cond_t consumer_playing = CMUS_COND_INITIALIZER;
 static int consumer_running = 1;
 static enum consumer_status consumer_status = CS_STOPPED;
 static unsigned long consumer_pos = 0;
+static struct speed_stretcher *stretcher = NULL;
 
 /* for replay gain and soft vol
  * usually same as consumer_pos, sometimes more than consumer_pos
@@ -165,6 +168,10 @@ static void set_buffer_sf(void)
 		buffer_sf |= sf_host_endian();
 		channel_map_init_stereo(buffer_channel_map);
 	}
+
+	if (stretcher)
+		speed_stretcher_free(stretcher);
+	stretcher = speed_stretcher_new(sf_get_channels(buffer_sf), sf_get_rate(buffer_sf), sf_get_bits(buffer_sf));
 }
 
 #define SOFT_VOL_SCALE 65536
@@ -302,22 +309,9 @@ static void scale_samples_s24le(char *buf, unsigned int count, int l, int r)
 	}
 }
 
-static void scale_samples(char *buffer, unsigned int *countp)
+static void do_scale_samples(char *buffer, unsigned int count)
 {
-	unsigned int count = *countp;
 	int ch, bits, l, r;
-
-	BUG_ON(scale_pos < consumer_pos);
-
-	if (consumer_pos != scale_pos) {
-		unsigned int offs = scale_pos - consumer_pos;
-
-		if (offs >= count)
-			return;
-		buffer += offs;
-		count -= offs;
-	}
-	scale_pos += count;
 
 	if (replaygain_scale == 1.0 && soft_vol_l == 100 && soft_vol_r == 100)
 		return;
@@ -349,6 +343,25 @@ static void scale_samples(char *buffer, unsigned int *countp)
 		SCALE_SAMPLES(int32_t, buffer, count, l, r, sf_need_swap(buffer_sf));
 		break;
 	}
+}
+
+static void scale_samples(char *buffer, unsigned int *countp)
+{
+	unsigned int count = *countp;
+
+	BUG_ON(scale_pos < consumer_pos);
+
+	if (consumer_pos != scale_pos) {
+		unsigned int offs = scale_pos - consumer_pos;
+
+		if (offs >= count)
+			return;
+		buffer += offs;
+		count -= offs;
+	}
+	scale_pos += count;
+
+	do_scale_samples(buffer, count);
 }
 
 static void update_rg_scale(void)
@@ -941,24 +954,96 @@ static void *consumer_loop(void *arg)
 			}
 			if (size > space)
 				size = space;
-			if (soft_vol || replaygain)
-				scale_samples(rpos, (unsigned int *)&size);
-			rc = op_write(rpos, size);
-			if (rc < 0) {
-				d_print("op_write returned %d %s\n", rc,
-						rc == -1 ? strerror(errno) : "");
 
-				/* try to reopen */
-				op_close();
-				_consumer_status_update(CS_STOPPED);
-				_consumer_play();
+			if (playback_speed > 0.99 && playback_speed < 1.01) {
+				if (soft_vol || replaygain)
+					scale_samples(rpos, (unsigned int *)&size);
+				rc = op_write(rpos, size);
+				if (rc < 0) {
+					d_print("op_write returned %d %s\n", rc,
+							rc == -1 ? strerror(errno) : "");
 
-				consumer_unlock();
-				break;
+					/* try to reopen */
+					op_close();
+					_consumer_status_update(CS_STOPPED);
+					_consumer_play();
+
+					consumer_unlock();
+					break;
+				}
+				buffer_consume(rc);
+				consumer_pos += rc;
+				space -= rc;
+			} else if (stretcher && (sf_get_bits(buffer_sf) == 16 || sf_get_bits(buffer_sf) == 32)) {
+				int consumed = 0;
+				int produced = 0;
+				int frame_size = sf_get_frame_size(buffer_sf);
+				int max_produce = space / frame_size;
+				static char stretched_buf[256 * 1024]; 
+				int max_frames = sizeof(stretched_buf) / frame_size;
+				
+				if (max_produce > max_frames)
+					max_produce = max_frames;
+
+				produced = speed_stretcher_process(stretcher, playback_speed,
+					rpos, size / frame_size,
+					stretched_buf, max_produce, &consumed);
+
+				if (produced > 0) {
+					unsigned int produced_bytes = produced * frame_size;
+					if (soft_vol || replaygain)
+						do_scale_samples(stretched_buf, produced_bytes);
+					rc = op_write(stretched_buf, produced_bytes);
+					if (rc < 0) {
+						d_print("op_write returned %d %s\n", rc,
+								rc == -1 ? strerror(errno) : "");
+
+						/* try to reopen */
+						op_close();
+						_consumer_status_update(CS_STOPPED);
+						_consumer_play();
+
+						consumer_unlock();
+						break;
+					}
+					/* we assume op_write wrote all bytes since it's ncurses based and usually blocks or handles it */
+					buffer_consume(consumed * frame_size);
+					consumer_pos += consumed * frame_size;
+					space -= rc;
+				} else {
+					if (consumed == 0) {
+						/* Stretcher needs more data */
+						producer_unlock();
+						_consumer_position_update(0, 0.0);
+						consumer_unlock();
+						ms_sleep(10);
+						break;
+					}
+					buffer_consume(consumed * frame_size);
+					consumer_pos += consumed * frame_size;
+				}
+			} else {
+				/* Fallback for unsupported formats or no stretcher */
+				if (soft_vol || replaygain)
+					scale_samples(rpos, (unsigned int *)&size);
+				
+				rc = op_write(rpos, size);
+				if (rc < 0) {
+					d_print("op_write returned %d %s\n", rc,
+							rc == -1 ? strerror(errno) : "");
+
+					/* try to reopen */
+					op_close();
+					_consumer_status_update(CS_STOPPED);
+					_consumer_play();
+
+					consumer_unlock();
+					break;
+				}
+				buffer_consume(rc);
+				consumer_pos += rc;
+				space -= rc;
 			}
-			buffer_consume(rc);
-			consumer_pos += rc;
-			space -= rc;
 		}
 	}
 	_consumer_stop();
@@ -1097,6 +1182,10 @@ void player_exit(void)
 	rc = pthread_join(producer_thread, NULL);
 	BUG_ON(rc);
 	buffer_free();
+	if (stretcher) {
+		speed_stretcher_free(stretcher);
+		stretcher = NULL;
+	}
 }
 
 void player_stop(void)
@@ -1314,6 +1403,20 @@ void player_seek(double offset, int relative, int start_playing)
 			d_print("error: ip_seek returned %d\n", rc);
 		}
 	}
+	player_unlock();
+}
+
+void player_set_speed(double speed)
+{
+	player_lock();
+	if (speed < 0.25)
+		speed = 0.25;
+	if (speed > 2.0)
+		speed = 2.0;
+	playback_speed = speed;
+	player_info_priv_lock();
+	player_info_priv.status_changed = 1;
+	player_info_priv_unlock();
 	player_unlock();
 }
 

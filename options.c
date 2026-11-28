@@ -275,6 +275,7 @@ static const struct {
 		"%{?show_current_bitrate & bitrate>=0? %{bitrate} kbps }"
 		"%= "
 		"%{?repeat_current?repeat current?%{?play_library?%{?playlist_mode!=\"all\"?%{playlist_mode} from }%{?play_sorted?sorted }library?playlist}} | "
+		"%{?speed?speed: %{speed}x | }"
 		"%{?volume>=0?%{?lvolume!=rvolume?%{lvolume}%% %{rvolume}?%{volume}}%% | }"
 		"%1{continue}%1{follow}%1{repeat}%1{shuffle} "
 	},
@@ -465,6 +466,24 @@ static void set_replaygain_preamp(void *data, const char *buf)
 		return;
 	}
 	player_set_rg_preamp(val);
+}
+
+static void get_playback_speed(void *data, char *buf, size_t size)
+{
+	snprintf(buf, size, "%g", playback_speed);
+}
+
+static void set_playback_speed(void *data, const char *buf)
+{
+	double val;
+	char *end;
+
+	val = strtod(buf, &end);
+	if (end == buf) {
+		error_msg("floating point number expected");
+		return;
+	}
+	player_set_speed(val);
 }
 
 static void get_softvol_state(void *data, char *buf, size_t size)
@@ -1688,6 +1707,7 @@ static const struct {
 	DT(shuffle)
 	DT(follow)
 	DT(softvol)
+	DN(playback_speed)
 	DN(softvol_state)
 	DN_FLAGS(status_display_program, OPT_PROGRAM_PATH)
 	DT(wrap_search)
