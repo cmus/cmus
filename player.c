@@ -68,6 +68,7 @@ static struct player_info player_info_priv = {
 	.ti = NULL,
 	.status = PLAYER_STATUS_STOPPED,
 	.pos = 0,
+	.seek_pos = 0.0,
 	.current_bitrate = -1,
 	.buffer_fill = 0,
 	.buffer_size = 0,
@@ -76,6 +77,7 @@ static struct player_info player_info_priv = {
 	.metadata_changed = 0,
 	.status_changed = 0,
 	.position_changed = 0,
+	.position_seeked = 0,
 	.buffer_fill_changed = 0,
 };
 
@@ -424,7 +426,7 @@ static inline unsigned int buffer_second_size(void)
 
 /* updating player status {{{ */
 
-static inline void _file_changed(struct track_info *ti)
+static inline void _file_changed(struct track_info *ti, int reset_seek)
 {
 	player_info_priv_lock();
 	if (player_info_priv.ti)
@@ -434,6 +436,8 @@ static inline void _file_changed(struct track_info *ti)
 	update_rg_scale();
 	player_metadata[0] = 0;
 	player_info_priv.file_changed = 1;
+	if (reset_seek)
+		player_info_priv.position_seeked = 0;
 	player_info_priv_unlock();
 }
 
@@ -444,7 +448,7 @@ static inline void file_changed(struct track_info *ti)
 	} else {
 		d_print("unloaded\n");
 	}
-	_file_changed(ti);
+	_file_changed(ti, 1);
 }
 
 static inline void metadata_changed(void)
@@ -538,9 +542,10 @@ static void _producer_buffer_fill_update(void)
 }
 
 /*
- * playing position changed
+ * playing position changed (seeked is nonzero if it was an explicit seek to
+ * seek_pos)
  */
-static void _consumer_position_update(void)
+static void _consumer_position_update(int seeked, double seek_pos)
 {
 	static unsigned int old_pos = -1;
 	unsigned int pos = 0;
@@ -548,11 +553,15 @@ static void _consumer_position_update(void)
 
 	if (consumer_status == CS_PLAYING || consumer_status == CS_PAUSED)
 		pos = consumer_pos / buffer_second_size();
-	if (pos != old_pos) {
+	if (pos != old_pos || seeked) {
 		old_pos = pos;
 
 		player_info_priv_lock();
 		player_info_priv.pos = pos;
+		if (seeked) {
+			player_info_priv.seek_pos = seek_pos;
+			player_info_priv.position_seeked = 1;
+		}
 
 		if (show_current_bitrate) {
 			bitrate = ip_current_bitrate(ip);
@@ -906,7 +915,7 @@ static void *consumer_loop(void *arg)
 
 		while (1) {
 			if (space == 0) {
-				_consumer_position_update();
+				_consumer_position_update(0, 0.0);
 				consumer_unlock();
 				ms_sleep(25);
 				break;
@@ -932,7 +941,7 @@ static void *consumer_loop(void *arg)
 					} else {
 						/* possible underrun */
 						producer_unlock();
-						_consumer_position_update();
+						_consumer_position_update(0, 0.0);
 						consumer_unlock();
 /* 						d_print("possible underrun\n"); */
 						ms_sleep(10);
@@ -1005,7 +1014,7 @@ static void *consumer_loop(void *arg)
 					if (consumed == 0) {
 						/* Stretcher needs more data */
 						producer_unlock();
-						_consumer_position_update();
+						_consumer_position_update(0, 0.0);
 						consumer_unlock();
 						ms_sleep(10);
 						break;
@@ -1310,7 +1319,7 @@ out:
 
 void player_file_changed(struct track_info *ti)
 {
-	_file_changed(ti);
+	_file_changed(ti, 0);
 }
 
 void player_seek(double offset, int relative, int start_playing)
@@ -1383,7 +1392,7 @@ void player_seek(double offset, int relative, int start_playing)
 			reset_buffer();
 			consumer_pos = new_pos * buffer_second_size();
 			scale_pos = consumer_pos;
-			_consumer_position_update();
+			_consumer_position_update(1, new_pos);
 			if (stopped && !start_playing) {
 				_producer_pause();
 				_consumer_pause();
@@ -1394,7 +1403,6 @@ void player_seek(double offset, int relative, int start_playing)
 			d_print("error: ip_seek returned %d\n", rc);
 		}
 	}
-	mpris_seeked();
 	player_unlock();
 }
 
@@ -1594,6 +1602,7 @@ void player_info_snapshot(void)
 	player_info_priv.metadata_changed = 0;
 	player_info_priv.status_changed = 0;
 	player_info_priv.position_changed = 0;
+	player_info_priv.position_seeked = 0;
 	player_info_priv.buffer_fill_changed = 0;
 	player_info_priv.error_msg = NULL;
 
