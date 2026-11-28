@@ -153,5 +153,7 @@ cmus follows the **Linux kernel coding style**:
 3. Update the build system (handled automatically by `configure` if standard patterns are followed).
 
 ### Build System
-- **`configure`**: A custom shell script for feature detection and generating `config.mk`.
-- **`Makefile`**: Standard GNU Makefile. Use `make` to build and `make install` to install.
+- **Scripts-first workflow**: Use the build and packaging scripts in `scripts/` instead of invoking `make` or `configure` directly.
+- **`scripts/configure.sh`**: Preferred entry point for configuring and generating `config.mk`.
+- **`scripts/package_speed_control.sh`**: Preferred entry point for building binaries and producing the speed-control package.
+- **`scripts/install` / `scripts/uninstall`**: Use these for local installs/removals.

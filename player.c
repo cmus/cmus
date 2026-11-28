@@ -169,7 +169,7 @@ static void set_buffer_sf(void)
 
 	if (stretcher)
 		speed_stretcher_free(stretcher);
-	stretcher = speed_stretcher_new(sf_get_channels(buffer_sf), sf_get_rate(buffer_sf));
+	stretcher = speed_stretcher_new(sf_get_channels(buffer_sf), sf_get_rate(buffer_sf), sf_get_bits(buffer_sf));
 }
 
 #define SOFT_VOL_SCALE 65536
@@ -307,22 +307,9 @@ static void scale_samples_s24le(char *buf, unsigned int count, int l, int r)
 	}
 }
 
-static void scale_samples(char *buffer, unsigned int *countp)
+static void do_scale_samples(char *buffer, unsigned int count)
 {
-	unsigned int count = *countp;
 	int ch, bits, l, r;
-
-	BUG_ON(scale_pos < consumer_pos);
-
-	if (consumer_pos != scale_pos) {
-		unsigned int offs = scale_pos - consumer_pos;
-
-		if (offs >= count)
-			return;
-		buffer += offs;
-		count -= offs;
-	}
-	scale_pos += count;
 
 	if (replaygain_scale == 1.0 && soft_vol_l == 100 && soft_vol_r == 100)
 		return;
@@ -354,6 +341,25 @@ static void scale_samples(char *buffer, unsigned int *countp)
 		SCALE_SAMPLES(int32_t, buffer, count, l, r, sf_need_swap(buffer_sf));
 		break;
 	}
+}
+
+static void scale_samples(char *buffer, unsigned int *countp)
+{
+	unsigned int count = *countp;
+
+	BUG_ON(scale_pos < consumer_pos);
+
+	if (consumer_pos != scale_pos) {
+		unsigned int offs = scale_pos - consumer_pos;
+
+		if (offs >= count)
+			return;
+		buffer += offs;
+		count -= offs;
+	}
+	scale_pos += count;
+
+	do_scale_samples(buffer, count);
 }
 
 static void update_rg_scale(void)
@@ -959,25 +965,26 @@ static void *consumer_loop(void *arg)
 				buffer_consume(rc);
 				consumer_pos += rc;
 				space -= rc;
-			} else if (stretcher && sf_get_bits(buffer_sf) == 16 && sf_get_channels(buffer_sf) == 2) {
+			} else if (stretcher && (sf_get_bits(buffer_sf) == 16 || sf_get_bits(buffer_sf) == 32)) {
 				int consumed = 0;
 				int produced = 0;
 				int frame_size = sf_get_frame_size(buffer_sf);
 				int max_produce = space / frame_size;
-				static int16_t stretched_buf[8192 * 2]; // 16K samples, 32KB
+				static char stretched_buf[256 * 1024]; 
+				int max_frames = sizeof(stretched_buf) / frame_size;
 				
-				if (max_produce > 8192)
-					max_produce = 8192;
+				if (max_produce > max_frames)
+					max_produce = max_frames;
 
-				produced = speed_stretcher_process(stretcher, playback_speed, 
-					(int16_t *)rpos, size / frame_size,
+				produced = speed_stretcher_process(stretcher, playback_speed,
+					rpos, size / frame_size,
 					stretched_buf, max_produce, &consumed);
-				
+
 				if (produced > 0) {
 					unsigned int produced_bytes = produced * frame_size;
 					if (soft_vol || replaygain)
-						scale_samples((char *)stretched_buf, &produced_bytes);
-					rc = op_write((char *)stretched_buf, produced_bytes);
+						do_scale_samples(stretched_buf, produced_bytes);
+					rc = op_write(stretched_buf, produced_bytes);
 					if (rc < 0) {
 						d_print("op_write returned %d %s\n", rc,
 								rc == -1 ? strerror(errno) : "");
