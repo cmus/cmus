@@ -164,6 +164,7 @@ static int wavpack_open(struct input_plugin_data *ip_data)
 	struct stat st;
 	char msg[80];
 	int channel_mask = 0;
+	int channels;
 
 	const struct wavpack_private priv_init = {
 		.wv_file = {
@@ -210,8 +211,19 @@ static int wavpack_open(struct input_plugin_data *ip_data)
 		return -IP_ERROR_FILE_FORMAT;
 	}
 
+	channels = WavpackGetReducedChannels(priv->wpc);
+	if (channels < 1 || channels > CHANNELS_MAX) {
+		d_print("unsupported channel count: %d\n", channels);
+		WavpackCloseFile(priv->wpc);
+		if (priv->has_wvc)
+			close(priv->wvc_file.fd);
+		free(priv);
+		ip_data->private = NULL;
+		return -IP_ERROR_SAMPLE_FORMAT;
+	}
+
 	ip_data->sf = sf_rate(WavpackGetSampleRate(priv->wpc))
-		| sf_channels(WavpackGetReducedChannels(priv->wpc))
+		| sf_channels(channels)
 		| sf_bits(WavpackGetBitsPerSample(priv->wpc))
 		| sf_signed(1);
 	channel_mask = WavpackGetChannelMask(priv->wpc);
