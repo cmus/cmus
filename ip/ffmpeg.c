@@ -121,7 +121,7 @@ static int ffmpeg_open_input(struct input_plugin_data *ip_data,
 	codec = avcodec_find_decoder(cp->codec_id);
 	if (!codec) {
 		d_print("codec (id: %d, name: %s) not found\n",
-				cc->codec_id, avcodec_get_name(cc->codec_id));
+				cp->codec_id, avcodec_get_name(cp->codec_id));
 		err = -IP_ERROR_UNSUPPORTED_FILE_TYPE;
 		goto err_silent;
 	}
