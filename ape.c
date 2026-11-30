@@ -136,43 +136,35 @@ static int find_ape_tag(int fd, struct ape_header *h, int slow)
  *
  * Also support "discnumber" (vorbis) and "disc" (non-standard)
  */
-static int ape_parse_one(const char *buf, int size, char **keyp, char **valp)
+static int ape_parse_one(const char *buf, size_t size, char **keyp, char **valp)
 {
-	int pos = 0;
+	struct byte_reader r = { buf, size };
+	uint32_t val_len, flags;
+	const char *key_p, *val_p, *nul;
+	char *key, *val;
 
-	while (size - pos > 8) {
-		uint32_t val_len, flags;
-		char *key, *val;
-		int64_t max_key_len, key_len;
-
-		val_len = read_le32(buf + pos); pos += 4;
-		flags = read_le32(buf + pos); pos += 4;
-
-		max_key_len = size - pos - (int64_t)val_len - 1;
-		if (max_key_len < 0) {
+	while (br_le32(&r, &val_len) && br_le32(&r, &flags)) {
+		nul = memchr(r.p, 0, r.len);
+		if (!nul) {
 			/* corrupt */
 			break;
 		}
-
-		for (key_len = 0; key_len < max_key_len && buf[pos + key_len]; key_len++)
-			; /* nothing */
-		if (buf[pos + key_len]) {
+		key_p = br_take(&r, nul - r.p + 1);
+		val_p = br_take(&r, val_len);
+		if (!val_p) {
 			/* corrupt */
 			break;
 		}
 
 		if (!AF_IS_UTF8(flags)) {
 			/* ignore binary data */
-			pos += key_len + 1 + val_len;
 			continue;
 		}
 
-		key = xstrdup(buf + pos);
-		pos += key_len + 1;
+		key = xstrdup(key_p);
 
 		/* should not be NUL-terminated */
-		val = xstrndup(buf + pos, val_len);
-		pos += val_len;
+		val = xstrndup(val_p, val_len);
 
 		/* could be moved to comment.c but I don't think anyone else would use it */
 		if (!strcasecmp(key, "record date") || !strcasecmp(key, "year")) {
@@ -200,7 +192,7 @@ static int ape_parse_one(const char *buf, int size, char **keyp, char **valp)
 
 		*keyp = key;
 		*valp = val;
-		return pos;
+		return r.p - buf;
 	}
 	return -1;
 }
