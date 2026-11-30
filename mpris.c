@@ -26,6 +26,7 @@
 #include "cmus.h"
 #include "player.h"
 #include "options.h"
+#include "convert.h"
 #include "output.h"
 #include "track_info.h"
 #include "utils.h"
@@ -275,7 +276,7 @@ static int mpris_volume(sd_bus *_bus, const char *_path,
 		sd_bus_message *reply, void *_userdata,
 		sd_bus_error *_ret_error)
 {
-	double vol;
+	double vol = 0;
 	if (soft_vol) {
 		vol = (soft_vol_l + soft_vol_r) / 200.0;
 	} else if (volume_max && volume_l >= 0 && volume_r >= 0) {
@@ -509,9 +510,13 @@ static int mpris_metadata(sd_bus *_bus, const char *_path,
 			free(uri);
 			CK(rc);
 		}
-		if (is_http_url(ti->filename))
-			CK(mpris_msg_append_ss_dict(reply, "cmus:stream_title",
-						get_stream_title()));
+		if (is_http_url(ti->filename)) {
+			const char *title = get_stream_title();
+			char *utf8 = to_utf8(title ? title : "", icecast_default_charset);
+			int rc = mpris_msg_append_utf8_ss_dict(reply, "cmus:stream_title", utf8);
+			free(utf8);
+			CK(rc);
+		}
 	}
 
 	CK(sd_bus_message_close_container(reply));
