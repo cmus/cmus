@@ -47,10 +47,34 @@ typedef unsigned int sample_format_t;
 #define sf_get_channels(sf)	(((sf) & SF_CHANNELS_MASK ) >> SF_CHANNELS_SHIFT)
 
 #define sf_signed(val)		(((val) << SF_SIGNED_SHIFT   ) & SF_SIGNED_MASK)
-#define sf_rate(val)		(((val) << SF_RATE_SHIFT     ) & SF_RATE_MASK)
-#define sf_bits(val)		(((val) << SF_BITS_SHIFT     ) & SF_BITS_MASK)
-#define sf_channels(val)	(((val) << SF_CHANNELS_SHIFT ) & SF_CHANNELS_MASK)
 #define sf_bigendian(val)	(((val) << SF_BIGENDIAN_SHIFT) & SF_BIGENDIAN_MASK)
+
+/*
+ * Out-of-range rate/bits/channels values return 0 instead of silently wrapping
+ * them, which will make ip_open reject them (input plugins should still check
+ * explicitly, though).
+ */
+
+static inline sample_format_t sf_rate(unsigned long val)
+{
+	if (val > (SF_RATE_MASK >> SF_RATE_SHIFT))
+		return 0;
+	return val << SF_RATE_SHIFT;
+}
+
+static inline sample_format_t sf_bits(unsigned long val)
+{
+	if (val % 8 || val > (SF_BITS_MASK >> SF_BITS_SHIFT))
+		return 0;
+	return val << SF_BITS_SHIFT;
+}
+
+static inline sample_format_t sf_channels(unsigned long val)
+{
+	if (val > (SF_CHANNELS_MASK >> SF_CHANNELS_SHIFT))
+		return 0;
+	return val << SF_CHANNELS_SHIFT;
+}
 #ifdef WORDS_BIGENDIAN
 #	define sf_host_endian()	sf_bigendian(1)
 #else
