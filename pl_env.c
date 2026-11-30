@@ -52,6 +52,9 @@ static char *pl_env_norm(char *path)
 		*p = *p == '\\' ? '/' : *p;
 #endif
 
+	if (!path[0])
+		return path;
+
 	/* canonicalize the path in-place */
 	size_t r = 1, w = 1;
 	while (path[r]) {
