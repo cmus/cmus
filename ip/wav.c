@@ -36,7 +36,7 @@
 
 #define WAVE_WRONG_HEADER 1
 
-#define WAVE_MAX_TAG_SIZE (1024 * 1024)
+#define WAVE_MAX_LIST_SIZE (1024 * 1024)
 
 struct wav_private {
 	off_t pcm_start;
@@ -303,6 +303,22 @@ static const char *lookup_key(const char *key)
 	return NULL;
 }
 
+static void parse_info(struct growing_keyvals *c, struct byte_reader r)
+{
+	struct byte_reader val;
+	const char *id, *key;
+	char name[4+1];
+	uint32_t size;
+
+	name[4] = '\0';
+	while ((id = br_take(&r, 4)) && br_le32(&r, &size) && br_sub(&r, size, &val)) {
+		memcpy(name, id, 4);
+		key = lookup_key(name);
+		if (key)
+			comments_add(c, key, xstrndup(val.p, val.len));
+	}
+}
+
 static int wav_read_comments(struct input_plugin_data *ip_data,
 		struct keyval **comments)
 {
@@ -310,6 +326,7 @@ static int wav_read_comments(struct input_plugin_data *ip_data,
 	struct wav_private *priv;
 	unsigned int size;
 	char id[4+1];
+	char *buf;
 	int rc = 0;
 
 	priv = ip_data->private;
@@ -327,31 +344,18 @@ static int wav_read_comments(struct input_plugin_data *ip_data,
 		if (strcmp(id, "data") == 0) {
 			rc = 0;
 			break;
-		} else if (strcmp(id, "LIST") == 0) {
-			char buf[4];
-			if (size < 4) {
+		}
+		if (strcmp(id, "LIST") == 0 && size >= 4 && size <= WAVE_MAX_LIST_SIZE) {
+			buf = xnew(char, size);
+			if (read_all(ip_data->fd, buf, size) != (ssize_t)size) {
+				free(buf);
 				rc = -1;
 				break;
 			}
-			rc = read_all(ip_data->fd, buf, 4);
-			if (rc == -1)
-				break;
 			if (memcmp(buf, "INFO", 4) == 0)
-				continue;
-			size -= 4;
-		} else {
-			const char *key = lookup_key(id);
-			if (key && size <= WAVE_MAX_TAG_SIZE) {
-				char *val = xnew(char, size + 1);
-				rc = read_all(ip_data->fd, val, size);
-				if (rc == -1) {
-					free(val);
-					break;
-				}
-				val[rc] = '\0';
-				comments_add(&c, key, val);
-				continue;
-			}
+				parse_info(&c, (struct byte_reader){ buf + 4, size - 4 });
+			free(buf);
+			continue;
 		}
 
 		if (lseek(ip_data->fd, size, SEEK_CUR) == -1) {
