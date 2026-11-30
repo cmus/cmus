@@ -230,7 +230,8 @@ static int wav_open(struct input_plugin_data *ip_data)
 			rc = -IP_ERROR_UNSUPPORTED_FILE_TYPE;
 			goto error_exit;
 		}
-		if ((bits != 8 && bits != 16 && bits != 24 && bits != 32) || channels < 1 || rate < 1) {
+		if ((bits != 8 && bits != 16 && bits != 24 && bits != 32) ||
+				channels < 1 || channels > CHANNELS_MAX || rate < 1) {
 			rc = -IP_ERROR_SAMPLE_FORMAT;
 			goto error_exit;
 		}
