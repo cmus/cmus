@@ -596,7 +596,8 @@ static uchar get_base_from_composed(uchar ch)
 	return ch;
 }
 
-static inline int do_u_strncase_equal(const char *a, const char *b, size_t len, int only_base_chars)
+static inline int do_u_strncase_equal(const char *a, const char *b, size_t len,
+		int only_base_chars, size_t *b_len)
 {
 	int ai = 0, bi = 0;
 	size_t i;
@@ -616,20 +617,28 @@ static inline int do_u_strncase_equal(const char *a, const char *b, size_t len, 
 			return 0;
 	}
 
+	if (b_len)
+		*b_len = bi;
 	return 1;
 }
 
 int u_strncase_equal(const char *a, const char *b, size_t len)
 {
-	return do_u_strncase_equal(a, b, len, 0);
+	return do_u_strncase_equal(a, b, len, 0, NULL);
 }
 
 int u_strncase_equal_base(const char *a, const char *b, size_t len)
 {
-	return do_u_strncase_equal(a, b, len, 1);
+	return do_u_strncase_equal(a, b, len, 1, NULL);
 }
 
-static inline char *do_u_strcasestr(const char *haystack, const char *needle, int only_base_chars)
+int u_strncase_equal_base_len(const char *a, const char *b, size_t len, size_t *b_len)
+{
+	return do_u_strncase_equal(a, b, len, 1, b_len);
+}
+
+static inline char *do_u_strcasestr(const char *haystack, const char *needle,
+		int only_base_chars, size_t *match_len)
 {
 	/* strlen is faster and works here */
 	int haystack_len = strlen(haystack);
@@ -640,7 +649,7 @@ static inline char *do_u_strcasestr(const char *haystack, const char *needle, in
 
 		if (haystack_len < needle_len)
 			return NULL;
-		if (do_u_strncase_equal(needle, haystack, needle_len, only_base_chars))
+		if (do_u_strncase_equal(needle, haystack, needle_len, only_base_chars, match_len))
 			return (char *)haystack;
 
 		/* skip one char */
@@ -653,12 +662,17 @@ static inline char *do_u_strcasestr(const char *haystack, const char *needle, in
 
 char *u_strcasestr(const char *haystack, const char *needle)
 {
-	return do_u_strcasestr(haystack, needle, 0);
+	return do_u_strcasestr(haystack, needle, 0, NULL);
 }
 
 char *u_strcasestr_base(const char *haystack, const char *needle)
 {
-	return do_u_strcasestr(haystack, needle, 1);
+	return do_u_strcasestr(haystack, needle, 1, NULL);
+}
+
+char *u_strcasestr_base_len(const char *haystack, const char *needle, size_t *match_len)
+{
+	return do_u_strcasestr(haystack, needle, 1, match_len);
 }
 
 char *u_strcasestr_filename(const char *haystack, const char *needle)
