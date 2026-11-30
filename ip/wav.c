@@ -77,6 +77,43 @@ static int read_named_chunk_header(int fd, const char *name, unsigned int *size)
 	return 0;
 }
 
+static int is_chunk_id(const char *id)
+{
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		if (id[i] < 0x20 || id[i] > 0x7e)
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * chunks are padded to an even size, but some writers leave out the pad byte,
+ * so skip it unless a chunk id starts right after the chunk
+ */
+static int skip_pad(int fd, unsigned int size)
+{
+	char id[4];
+	off_t pos;
+
+	if (!(size & 1))
+		return 0;
+	pos = lseek(fd, 0, SEEK_CUR);
+	if (pos == -1)
+		return -1;
+	if (read_all(fd, id, 4) != 4 || !is_chunk_id(id))
+		pos++;
+	return lseek(fd, pos, SEEK_SET) == -1 ? -1 : 0;
+}
+
+static int skip_chunk(int fd, unsigned int size)
+{
+	if (lseek(fd, (off_t)size, SEEK_CUR) == -1)
+		return -1;
+	return skip_pad(fd, size);
+}
+
 static int find_chunk(int fd, const char *name, unsigned int *size)
 {
 	int rc;
@@ -86,7 +123,7 @@ static int find_chunk(int fd, const char *name, unsigned int *size)
 		if (rc != WAVE_WRONG_HEADER)
 			return rc;
 		d_print("seeking %u\n", *size);
-		if (lseek(fd, *size, SEEK_CUR) == -1) {
+		if (skip_chunk(fd, *size)) {
 			d_print("seek failed\n");
 			return -IP_ERROR_ERRNO;
 		}
@@ -142,6 +179,13 @@ static int wav_open(struct input_plugin_data *ip_data)
 		free(fmt);
 		errno = save;
 		rc = -IP_ERROR_FILE_FORMAT;
+		goto error_exit;
+	}
+	if (skip_pad(ip_data->fd, fmt_size)) {
+		save = errno;
+		free(fmt);
+		errno = save;
+		rc = -IP_ERROR_ERRNO;
 		goto error_exit;
 	}
 	{
@@ -312,6 +356,8 @@ static void parse_info(struct growing_keyvals *c, struct byte_reader r)
 
 	name[4] = '\0';
 	while ((id = br_take(&r, 4)) && br_le32(&r, &size) && br_sub(&r, size, &val)) {
+		if ((size & 1) && !(r.len >= 4 && is_chunk_id(r.p)))
+			br_take(&r, 1);
 		memcpy(name, id, 4);
 		key = lookup_key(name);
 		if (key)
@@ -355,10 +401,14 @@ static int wav_read_comments(struct input_plugin_data *ip_data,
 			if (memcmp(buf, "INFO", 4) == 0)
 				parse_info(&c, (struct byte_reader){ buf + 4, size - 4 });
 			free(buf);
+			if (skip_pad(ip_data->fd, size)) {
+				rc = -1;
+				break;
+			}
 			continue;
 		}
 
-		if (lseek(ip_data->fd, size, SEEK_CUR) == -1) {
+		if (skip_chunk(ip_data->fd, size)) {
 			rc = -1;
 			break;
 		}
