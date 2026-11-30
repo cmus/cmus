@@ -26,6 +26,7 @@
 #include "compiler.h"
 #include "debug.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
@@ -82,6 +83,15 @@ static inline long max_i(long a, long b)
 static inline unsigned long abs_delta(unsigned long a, unsigned long b)
 {
 	return a > b ? a - b : b - a;
+}
+
+static inline int clamp_to_int(double val)
+{
+	if (val >= INT_MAX)
+		return INT_MAX;
+	if (val > INT_MIN)
+		return val;
+	return INT_MIN;
 }
 
 static inline int clamp(int val, int minval, int maxval)
