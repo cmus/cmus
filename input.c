@@ -197,7 +197,20 @@ static void keyvals_add_basic_auth(struct growing_keyvals *c,
 	}
 }
 
+static int do_http_get_open(struct http_get *hg, const char *uri, int redirections);
+
 static int do_http_get(struct http_get *hg, const char *uri, int redirections)
+{
+	int rc = do_http_get_open(hg, uri, redirections);
+
+	if (rc && hg->fd >= 0) {
+		close(hg->fd);
+		hg->fd = -1;
+	}
+	return rc;
+}
+
+static int do_http_get_open(struct http_get *hg, const char *uri, int redirections)
 {
 	GROWING_KEYVALS(h);
 	int i, rc;
@@ -261,6 +274,7 @@ static int do_http_get(struct http_get *hg, const char *uri, int redirections)
 		redirloc = xstrdup(val);
 		http_get_free(hg);
 		close(hg->fd);
+		hg->fd = -1;
 
 		rc = do_http_get(hg, redirloc, redirections);
 
@@ -343,10 +357,8 @@ static int handle_line(void *data, const char *uri)
 	rpd->rc = do_http_get(&hg, uri, 0);
 	if (rpd->rc) {
 		rpd->ip->http_code = hg.code;
+		free(rpd->ip->http_reason);
 		rpd->ip->http_reason = hg.reason;
-		if (hg.fd >= 0)
-			close(hg.fd);
-
 		hg.reason = NULL;
 		http_get_free(&hg);
 		return 0;
