@@ -236,6 +236,9 @@ static void metadata_cb(const Dec *dec, const FLAC__StreamMetadata *metadata, vo
 				const char *str = (const char *)metadata->data.vorbis_comment.comments[i].entry;
 				char *key, *val;
 
+				/* empty comments are NULL in libFLAC < 1.4 */
+				if (!str)
+					continue;
 				val = strchr(str, '=');
 				if (!val)
 					continue;
