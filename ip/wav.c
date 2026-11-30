@@ -36,6 +36,8 @@
 
 #define WAVE_WRONG_HEADER 1
 
+#define WAVE_MAX_TAG_SIZE (1024 * 1024)
+
 struct wav_private {
 	off_t pcm_start;
 	unsigned int pcm_size;
@@ -332,7 +334,7 @@ static int wav_read_comments(struct input_plugin_data *ip_data,
 			size -= 4;
 		} else {
 			const char *key = lookup_key(id);
-			if (key) {
+			if (key && size <= WAVE_MAX_TAG_SIZE) {
 				char *val = xnew(char, size + 1);
 				rc = read_all(ip_data->fd, val, size);
 				if (rc == -1) {
