@@ -613,7 +613,7 @@ int ip_open(struct input_plugin *ip)
 	unsigned bits = sf_get_bits(ip->data.sf);
 	unsigned channels = sf_get_channels(ip->data.sf);
 	unsigned rate = sf_get_rate(ip->data.sf);
-	if (!bits || !channels || !rate) {
+	if (!bits || !channels || channels > CHANNELS_MAX || !rate) {
 		d_print("corrupt file: bits = %u, channels = %u, rate = %u\n",
 				bits, channels, rate);
 		return -IP_ERROR_FILE_FORMAT;
