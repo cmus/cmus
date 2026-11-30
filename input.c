@@ -387,6 +387,7 @@ static int open_remote(struct input_plugin *ip)
 	rc = do_http_get(&hg, d->filename, 0);
 	if (rc) {
 		ip->http_code = hg.code;
+		free(ip->http_reason);
 		ip->http_reason = hg.reason;
 		hg.reason = NULL;
 		http_get_free(&hg);
@@ -431,8 +432,20 @@ static void ip_init(struct input_plugin *ip, char *filename)
 static void ip_reset(struct input_plugin *ip, int close_fd)
 {
 	int fd = ip->data.fd;
+	int http_code = ip->http_code;
+	char *http_reason = ip->http_reason;
+
 	free(ip->data.metadata);
+	free(ip->data.icy_name);
+	free(ip->data.icy_genre);
+	free(ip->data.icy_url);
+	free(ip->data.icy_br);
 	ip_init(ip, ip->data.filename);
+
+	/* for ip_get_error_msg */
+	ip->http_code = http_code;
+	ip->http_reason = http_reason;
+
 	if (fd != -1) {
 		if (close_fd)
 			close(fd);
@@ -577,6 +590,7 @@ void ip_delete(struct input_plugin *ip)
 {
 	if (ip->open)
 		ip_close(ip);
+	free(ip->http_reason);
 	free(ip->data.filename);
 	free(ip);
 }
