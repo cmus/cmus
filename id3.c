@@ -32,6 +32,7 @@
 #include <string.h>
 #include <strings.h>
 #include <limits.h>
+#include <math.h>
 
 enum {
 	ID3_ENCODING_ISO_8859_1 = 0x00,
@@ -935,7 +936,7 @@ static void decode_rva2(struct id3tag *id3, const char *buf, int len)
 	get_i16((unsigned char *)buf, &volume_adj);
 	buf += 2;
 
-	peak_bits = *buf++;
+	peak_bits = (unsigned char)*buf++;
 
 	if (peak_bits == 0)
 		id3_debug("no peak data\n");
@@ -963,7 +964,7 @@ static void decode_rva2(struct id3tag *id3, const char *buf, int len)
 
 	if (peak_bytes) {
 		peak_str = xnew(char, 32);
-		snprintf(peak_str, 32, "%lf", ((double)peak * (1 << peak_shift)) / INT_MAX);
+		snprintf(peak_str, 32, "%lf", ldexp(peak, peak_shift) / INT_MAX);
 
 		add_v2(id3, audiophile_rg ? ID3_RG_ALBUM_PEAK : ID3_RG_TRACK_PEAK, peak_str);
 	}

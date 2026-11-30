@@ -139,7 +139,7 @@ static struct token *get_int_or_key(const char *str, int *idxp)
 	while (str[e]) {
 		int i, c = str[e];
 
-		if (isspace(c))
+		if (isspace((unsigned char)c))
 			goto out;
 		for (i = 0; i < NR_SPECIALS; i++) {
 			if (c == specials[i])
@@ -147,7 +147,7 @@ static struct token *get_int_or_key(const char *str, int *idxp)
 		}
 		if (c < '0' || c > '9') {
 			digits_only = 0;
-			if (!isalpha(c) && c != '_' && c != '-') {
+			if (!isalpha((unsigned char)c) && c != '_' && c != '-') {
 				set_error("unexpected '%c'", c);
 				return NULL;
 			}
@@ -211,7 +211,7 @@ static int tokenize(struct list_head *head, const char *str)
 	int idx = 0;
 
 	while (1) {
-		while (isspace(str[idx]))
+		while (isspace((unsigned char)str[idx]))
 			++idx;
 		if (str[idx] == 0)
 			break;
