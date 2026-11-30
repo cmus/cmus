@@ -218,15 +218,15 @@ int ape_read_tags(struct apetag *ape, int fd, int slow)
 	if (!find_ape_tag(fd, h, slow))
 		goto fail;
 
-	if (AF_IS_FOOTER(h->flags)) {
-		/* seek back right after the header */
-		if (lseek(fd, -((int)h->size), SEEK_CUR) == -1)
-			goto fail;
-	}
-
 	/* ignore insane tags */
 	if (h->size > 1024 * 1024)
 		goto fail;
+
+	if (AF_IS_FOOTER(h->flags)) {
+		/* seek back right after the header */
+		if (lseek(fd, -(off_t)h->size, SEEK_CUR) == -1)
+			goto fail;
+	}
 
 	ape->buf = xnew(char, h->size);
 	if (read_all(fd, ape->buf, h->size) != h->size)
