@@ -743,7 +743,7 @@ static void decode_normal(struct id3tag *id3, const char *buf, int len, int enco
 static size_t id3_skiplen(const char *buf, size_t len, int encoding)
 {
 	if (encoding == ID3_ENCODING_ISO_8859_1 || encoding == ID3_ENCODING_UTF_8) {
-		return strlen(buf) + 1;
+		return strnlen(buf, len) + 1;
 	} else {
 		int i = 0;
 		while (i + 1 < len) {
@@ -994,6 +994,9 @@ static void v2_add_frame(struct id3tag *id3, struct v2_frame_header *fh, const c
 		return;
 	}
 
+	if (fh->size < 1)
+		return;
+
 	encoding = *buf++;
 	len = fh->size - 1;
 
@@ -1050,9 +1053,9 @@ static int v2_read(struct id3tag *id3, int fd, const struct v2_header *header)
 	buf_size = header->size;
 	buf = xnew(char, buf_size);
 	rc = read_all(fd, buf, buf_size);
-	if (rc == -1) {
+	if (rc != buf_size) {
 		free(buf);
-		return rc;
+		return rc == -1 ? rc : -2;
 	}
 
 	frame_start = 0;
@@ -1100,6 +1103,10 @@ static int v2_read(struct id3tag *id3, int fd, const struct v2_header *header)
 			/*
 			 * Ignore the frame length 4-byte field
 			 */
+			if (fh.size < 4) {
+				id3_debug("frame too small\n");
+				break;
+			}
 			i	+= 4;
 			fh.size	-= 4;
 		}
