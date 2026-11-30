@@ -352,4 +352,41 @@ static inline ssize_t strscpy(char *dst, const char *src, size_t size)
 	return -1;
 }
 
+struct byte_reader {
+	const char *buf;
+	size_t len;
+};
+
+static inline const char *br_take(struct byte_reader *r, size_t n)
+{
+	const char *buf = r->buf;
+
+	if (n > r->len)
+		return NULL;
+	r->buf += n;
+	r->len -= n;
+	return buf;
+}
+
+static inline int br_sub(struct byte_reader *r, size_t n, struct byte_reader *sub)
+{
+	const char *buf = br_take(r, n);
+
+	if (!buf)
+		return 0;
+	sub->buf = buf;
+	sub->len = n;
+	return 1;
+}
+
+static inline int br_le32(struct byte_reader *r, uint32_t *v)
+{
+	const char *buf = br_take(r, 4);
+
+	if (!buf)
+		return 0;
+	*v = read_le32(buf);
+	return 1;
+}
+
 #endif
