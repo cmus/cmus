@@ -261,7 +261,7 @@ static inline uint32_t read_le32(const char *buf)
 {
 	const unsigned char *b = (const unsigned char *)buf;
 
-	return b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24);
+	return b[0] | (b[1] << 8) | (b[2] << 16) | ((uint32_t)b[3] << 24);
 }
 
 static inline uint32_t read_le24(const char *buf)
