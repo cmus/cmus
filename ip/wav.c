@@ -36,6 +36,8 @@
 
 #define WAVE_WRONG_HEADER 1
 
+#define WAVE_MAX_LIST_SIZE (1024 * 1024)
+
 struct wav_private {
 	off_t pcm_start;
 	unsigned int pcm_size;
@@ -184,7 +186,7 @@ static int wav_open(struct input_plugin_data *ip_data)
 			rc = -IP_ERROR_UNSUPPORTED_FILE_TYPE;
 			goto error_exit;
 		}
-		if ((bits != 8 && bits != 16 && bits != 24 && bits != 32) || channels < 1) {
+		if ((bits != 8 && bits != 16 && bits != 24 && bits != 32) || channels < 1 || rate < 1) {
 			rc = -IP_ERROR_SAMPLE_FORMAT;
 			goto error_exit;
 		}
@@ -239,7 +241,7 @@ static int wav_read(struct input_plugin_data *ip_data, char *buffer, int _count)
 	unsigned int count = _count;
 	int rc;
 
-	if (priv->pos == priv->pcm_size) {
+	if (priv->pos >= priv->pcm_size) {
 		/* eof */
 		return 0;
 	}
@@ -261,9 +263,12 @@ static int wav_read(struct input_plugin_data *ip_data, char *buffer, int _count)
 static int wav_seek(struct input_plugin_data *ip_data, double _offset)
 {
 	struct wav_private *priv = ip_data->private;
+	double pos = _offset * (double)priv->sec_size + 0.5;
 	unsigned int offset;
 
-	offset = (unsigned int)(_offset * (double)priv->sec_size + 0.5);
+	if (pos < 0)
+		pos = 0;
+	offset = pos >= priv->pcm_size ? priv->pcm_size : (unsigned int)pos;
 	/* align to frame size */
 	offset -= offset % priv->frame_size;
 	priv->pos = offset;
@@ -298,6 +303,22 @@ static const char *lookup_key(const char *key)
 	return NULL;
 }
 
+static void parse_info(struct growing_keyvals *c, struct byte_reader r)
+{
+	struct byte_reader val;
+	const char *id, *key;
+	char name[4+1];
+	uint32_t size;
+
+	name[4] = '\0';
+	while ((id = br_take(&r, 4)) && br_le32(&r, &size) && br_sub(&r, size, &val)) {
+		memcpy(name, id, 4);
+		key = lookup_key(name);
+		if (key)
+			comments_add(c, key, xstrndup(val.p, val.len));
+	}
+}
+
 static int wav_read_comments(struct input_plugin_data *ip_data,
 		struct keyval **comments)
 {
@@ -305,6 +326,7 @@ static int wav_read_comments(struct input_plugin_data *ip_data,
 	struct wav_private *priv;
 	unsigned int size;
 	char id[4+1];
+	char *buf;
 	int rc = 0;
 
 	priv = ip_data->private;
@@ -322,27 +344,18 @@ static int wav_read_comments(struct input_plugin_data *ip_data,
 		if (strcmp(id, "data") == 0) {
 			rc = 0;
 			break;
-		} else if (strcmp(id, "LIST") == 0) {
-			char buf[4];
-			rc = read_all(ip_data->fd, buf, 4);
-			if (rc == -1)
+		}
+		if (strcmp(id, "LIST") == 0 && size >= 4 && size <= WAVE_MAX_LIST_SIZE) {
+			buf = xnew(char, size);
+			if (read_all(ip_data->fd, buf, size) != (ssize_t)size) {
+				free(buf);
+				rc = -1;
 				break;
-			if (memcmp(buf, "INFO", 4) == 0)
-				continue;
-			size -= 4;
-		} else {
-			const char *key = lookup_key(id);
-			if (key) {
-				char *val = xnew(char, size + 1);
-				rc = read_all(ip_data->fd, val, size);
-				if (rc == -1) {
-					free(val);
-					break;
-				}
-				val[rc] = '\0';
-				comments_add(&c, key, val);
-				continue;
 			}
+			if (memcmp(buf, "INFO", 4) == 0)
+				parse_info(&c, (struct byte_reader){ buf + 4, size - 4 });
+			free(buf);
+			continue;
 		}
 
 		if (lseek(ip_data->fd, size, SEEK_CUR) == -1) {

@@ -261,7 +261,7 @@ static inline uint32_t read_le32(const char *buf)
 {
 	const unsigned char *b = (const unsigned char *)buf;
 
-	return b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24);
+	return b[0] | (b[1] << 8) | (b[2] << 16) | ((uint32_t)b[3] << 24);
 }
 
 static inline uint32_t read_le24(const char *buf)
@@ -350,6 +350,43 @@ static inline ssize_t strscpy(char *dst, const char *src, size_t size)
 	if (size > 0)
 		dst[size - 1] = 0;
 	return -1;
+}
+
+struct byte_reader {
+	const char *p;
+	size_t len;
+};
+
+static inline const char *br_take(struct byte_reader *r, size_t n)
+{
+	const char *p = r->p;
+
+	if (n > r->len)
+		return NULL;
+	r->p += n;
+	r->len -= n;
+	return p;
+}
+
+static inline int br_sub(struct byte_reader *r, size_t n, struct byte_reader *sub)
+{
+	const char *p = br_take(r, n);
+
+	if (!p)
+		return 0;
+	sub->p = p;
+	sub->len = n;
+	return 1;
+}
+
+static inline int br_le32(struct byte_reader *r, uint32_t *v)
+{
+	const char *p = br_take(r, 4);
+
+	if (!p)
+		return 0;
+	*v = read_le32(p);
+	return 1;
 }
 
 #endif

@@ -24,14 +24,22 @@
 #include "config/xmalloc.h"
 #endif
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 void malloc_fail(void) CMUS_NORETURN;
 
-#define xnew(type, n)		(type *)xmalloc(sizeof(type) * (n))
-#define xnew0(type, n)		(type *)xmalloc0(sizeof(type) * (n))
-#define xrenew(type, mem, n)	(type *)xrealloc(mem, sizeof(type) * (n))
+#define xnew(type, n)		(type *)xmalloc(xmul_size(sizeof(type), (n)))
+#define xnew0(type, n)		(type *)xmalloc0(xmul_size(sizeof(type), (n)))
+#define xrenew(type, mem, n)	(type *)xrealloc(mem, xmul_size(sizeof(type), (n)))
+
+static inline size_t xmul_size(size_t a, size_t b)
+{
+	if (unlikely(b && a > SIZE_MAX / b))
+		malloc_fail();
+	return a * b;
+}
 
 static inline void * CMUS_MALLOC xmalloc(size_t size)
 {
