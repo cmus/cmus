@@ -191,11 +191,11 @@ static int do_glob_match(struct list_head *head, struct list_head *first, const 
 
 		gitem = container_of(item, struct glob_item, node);
 		if (gitem->type == GLOB_TEXT) {
-			int len = u_strlen(gitem->text);
+			size_t len;
 
-			if (!u_strncase_equal_base(gitem->text, text, len))
+			if (!u_strncase_equal_base_len(gitem->text, text, u_strlen(gitem->text), &len))
 				return 0;
-			text += strlen(gitem->text);
+			text += len;
 		} else if (gitem->type == GLOB_QMARK) {
 			uchar u;
 			int idx = 0;
@@ -212,7 +212,6 @@ static int do_glob_match(struct list_head *head, struct list_head *first, const 
 			struct list_head *next;
 			struct glob_item *next_gi;
 			const char *t;
-			int tlen;
 
 			next = item->next;
 			if (next == head) {
@@ -222,16 +221,18 @@ static int do_glob_match(struct list_head *head, struct list_head *first, const 
 			next_gi = container_of(next, struct glob_item, node);
 			BUG_ON(next_gi->type != GLOB_TEXT);
 			t = next_gi->text;
-			tlen = strlen(t);
 			while (1) {
 				const char *pos;
+				size_t len;
+				int idx = 0;
 
-				pos = u_strcasestr_base(text, t);
+				pos = u_strcasestr_base_len(text, t, &len);
 				if (pos == NULL)
 					return 0;
-				if (do_glob_match(head, next->next, pos + tlen))
+				if (do_glob_match(head, next->next, pos + len))
 					return 1;
-				text = pos + 1;
+				u_get_char(pos, &idx);
+				text = pos + idx;
 			}
 		}
 		item = item->next;

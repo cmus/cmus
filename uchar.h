@@ -240,6 +240,12 @@ int u_strncase_equal(const char *str1, const char *str2, size_t len);
 int u_strncase_equal_base(const char *str1, const char *str2, size_t len);
 
 /*
+ * Like u_strncase_equal_base(), but on a match also stores the number of
+ * bytes of @str2 that were compared in @str2_len.
+ */
+int u_strncase_equal_base_len(const char *str1, const char *str2, size_t len, size_t *str2_len);
+
+/*
  * @haystack  valid, normalized, null-terminated UTF-8 string
  * @needle    valid, normalized, null-terminated UTF-8 string
  *
@@ -255,6 +261,12 @@ char *u_strcasestr(const char *haystack, const char *needle);
  * (e.g. "Trentemöller" matches "Trentemøller")
  */
 char *u_strcasestr_base(const char *haystack, const char *needle);
+
+/*
+ * Like u_strcasestr_base(), but also stores the length in bytes of the
+ * matched part of @haystack in @match_len.
+ */
+char *u_strcasestr_base_len(const char *haystack, const char *needle, size_t *match_len);
 
 /*
  * @haystack  null-terminated string in local encoding
