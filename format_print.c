@@ -112,16 +112,16 @@ static void print_double(double num)
 }
 
 /* print '{,-}{h:,}mm:ss' */
-static void print_time(int t)
+static void print_time(int time)
 {
-	int h, m, s;
+	unsigned int t = time, h, m, s;
 	char stack[32];
 	int neg = 0;
 	int p = 0;
 
-	if (t < 0) {
+	if (time < 0) {
 		neg = 1;
-		t *= -1;
+		t = -(unsigned int)time;
 	}
 	h = t / 3600;
 	t = t % 3600;

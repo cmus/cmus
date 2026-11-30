@@ -87,7 +87,13 @@ void track_info_set_comments(struct track_info *ti, struct keyval *comments) {
 
 	const char *bitrate_str = keyvals_get_val(comments, "bitrate");
 	if (bitrate_str) {
-		ti->bitrate = strtol(bitrate_str, NULL, 10) * 1000;
+		long kbps = strtol(bitrate_str, NULL, 10);
+		/* the cache stores it as int32_t */
+		if (kbps < 0)
+			kbps = 0;
+		else if (kbps > INT32_MAX / 1000)
+			kbps = INT32_MAX / 1000;
+		ti->bitrate = kbps * 1000;
 	}
 
 	int bpm = comments_get_int(comments, "bpm");

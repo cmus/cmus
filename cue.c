@@ -153,7 +153,7 @@ static uint32_t cue_parse_int(struct cue_parser *p, const char *start, size_t le
 {
 	uint32_t val = 0;
 	for (size_t i = 0; i < len; i++) {
-		if (!isdigit(start[i])) {
+		if (!isdigit((unsigned char)start[i]) || val >= 100000000) {
 			cue_set_err(p);
 			return 0;
 		}
@@ -252,7 +252,8 @@ static uint32_t cue_parse_time(struct cue_parser *p, const char *start, size_t l
 			}
 			break;
 		}
-		if (!isdigit(start[i])) {
+		/* at most 5 digits each to keep the result within int32_t */
+		if (!isdigit((unsigned char)start[i]) || *val >= 10000) {
 			cue_set_err(p);
 			return 0;
 		}
