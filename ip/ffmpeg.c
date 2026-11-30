@@ -145,6 +145,17 @@ static int ffmpeg_open_input(struct input_plugin_data *ip_data,
 		goto err;
 	}
 
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 24, 100)
+	int channels = cc->ch_layout.nb_channels;
+#else
+	int channels = cc->channels;
+#endif
+	if (channels < 1 || channels > CHANNELS_MAX) {
+		d_print("unsupported channel count: %d\n", channels);
+		err = -IP_ERROR_SAMPLE_FORMAT;
+		goto err_silent;
+	}
+
 	priv->format_ctx = ic;
 	priv->codec_ctx = cc;
 	priv->codec = codec;
