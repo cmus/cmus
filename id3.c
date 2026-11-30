@@ -75,6 +75,7 @@ struct v2_frame_header {
 #define V2_HEADER_EXPERIMENTAL	(1 << 5)
 #define V2_HEADER_FOOTER	(1 << 4)
 
+#define V2_FRAME_GROUPING	(1 << 6)
 #define V2_FRAME_COMPRESSED	(1 << 3) /* great idea!!1 */
 #define V2_FRAME_ENCRYPTHED	(1 << 2) /* wow, this is very neat! */
 #define V2_FRAME_UNSYNC		(1 << 1)
@@ -470,7 +471,14 @@ static int v2_3_0_frame_header_parse(struct v2_frame_header *header, const char 
 		header->id[i] = buf[i];
 	}
 	get_u32((const unsigned char *)(buf + 4), &header->size);
-	header->flags = (buf[8] << 8) | buf[9];
+	/* v2.3 has different format flags, and no unsync or length indicator */
+	header->flags = 0;
+	if (buf[9] & 0x80)
+		header->flags |= V2_FRAME_COMPRESSED;
+	if (buf[9] & 0x40)
+		header->flags |= V2_FRAME_ENCRYPTHED;
+	if (buf[9] & 0x20)
+		header->flags |= V2_FRAME_GROUPING;
 	if (header->size == 0)
 		return 0;
 	id3_debug("%c%c%c%c %d\n", header->id[0], header->id[1], header->id[2],
@@ -490,7 +498,7 @@ static int v2_4_0_frame_header_parse(struct v2_frame_header *header, const char 
 	}
 	if (!u32_unsync((const unsigned char *)(buf + 4), &header->size))
 		return 0;
-	header->flags = (buf[8] << 8) | buf[9];
+	header->flags = ((unsigned char)buf[8] << 8) | (unsigned char)buf[9];
 	if (header->size == 0)
 		return 0;
 	id3_debug("%c%c%c%c %d\n", header->id[0], header->id[1], header->id[2],
@@ -1095,6 +1103,17 @@ static int v2_read(struct id3tag *id3, int fd, const struct v2_header *header)
 			break;
 		}
 
+		if (fh.flags & (V2_FRAME_COMPRESSED | V2_FRAME_ENCRYPTHED)) {
+			id3_debug("skipping compressed or encrypted frame\n");
+			continue;
+		}
+
+		/* the group id byte comes before the data length indicator */
+		if ((fh.flags & V2_FRAME_GROUPING) && !br_take(&frame, 1)) {
+			id3_debug("frame too small\n");
+			break;
+		}
+
 		if (fh.flags & V2_FRAME_LEN_INDICATOR) {
 			/*
 			 * Ignore the frame length 4-byte field
@@ -1168,7 +1187,7 @@ int id3_read_tags(struct id3tag *id3, int fd, unsigned int flags)
 		rc = read_all(fd, buf, 10);
 		if (rc == -1)
 			goto rc_error;
-		if (v2_header_parse(&header, buf)) {
+		if (rc == 10 && v2_header_parse(&header, buf)) {
 			rc = v2_read(id3, fd, &header);
 			if (rc)
 				goto rc_error;
@@ -1182,6 +1201,8 @@ int id3_read_tags(struct id3tag *id3, int fd, unsigned int flags)
 			rc = read_all(fd, buf, 138);
 			if (rc == -1)
 				goto rc_error;
+			if (rc != 138)
+				goto error;
 
 			if (is_v1(buf + 10)) {
 				if (flags & ID3_V1) {
