@@ -44,8 +44,7 @@ check_cflags()
 {
 	check_cc_flag -pipe -Wall -Wshadow -Wcast-align -Wpointer-arith \
 		-Wwrite-strings -Wundef -Wmissing-prototypes -Wredundant-decls \
-		-Wextra -Wno-sign-compare -Wformat-security \
-		-D_DEFAULT_SOURCE -D_XOPEN_SOURCE=600
+		-Wextra -Wno-sign-compare -Wformat-security
 
 	for i in -Wold-style-definition \
 		-Wno-pointer-sign \
@@ -74,9 +73,38 @@ check_coreaudio()
 	return 1
 }
 
+xopen_code="
+#include <wchar.h>
+
+int main(int argc, char *argv[])
+{
+	return wcwidth('a');
+}
+"
+
+# glibc only declares wcwidth with _XOPEN_SOURCE, but defining it on macOS/BSD
+# hides non-standard extensions (e.g., strndup, SIGWINCH), so only add it if
+# needed
+check_xopen()
+{
+	msg_checking "whether _XOPEN_SOURCE is needed for wcwidth"
+	if try_compile "$xopen_code" -Werror-implicit-function-declaration
+	then
+		msg_result no
+		return 0
+	fi
+	if try_compile "$xopen_code" -Werror-implicit-function-declaration -D_DEFAULT_SOURCE -D_XOPEN_SOURCE=700
+	then
+		msg_result yes
+		XOPEN_CFLAGS="-D_DEFAULT_SOURCE -D_XOPEN_SOURCE=700"
+		EXTRA_CFLAGS="$EXTRA_CFLAGS $XOPEN_CFLAGS"
+		return 0
+	fi
+	msg_result "no (wcwidth not found)"
+	return 0
+}
+
 wcwidth_code="
-#define _DEFAULT_SOURCE
-#define _XOPEN_SOURCE 600
 #include <wchar.h>
 
 /* wchar_t must be 4 bytes to support full unicode */
@@ -92,7 +120,7 @@ int main(int argc, char *argv[])
 check_wcwidth()
 {
 	msg_checking "for uchar compatible wcwidth"
-	if try_compile "$wcwidth_code"
+	if try_compile "$wcwidth_code" -Werror-implicit-function-declaration $XOPEN_CFLAGS
 	then
 		msg_result yes
 		HAVE_WCWIDTH=1
@@ -531,13 +559,11 @@ check_string_function()
 {
 	msg_checking "for function $1"
 	string_function_code="
-#define _DEFAULT_SOURCE
-#define _XOPEN_SOURCE 600
 #include <string.h>
 int (*ptr)() = (int (*)()) &$1;
 int main() { return 0; }
 "
-	if try_compile_link "$string_function_code"
+	if try_compile_link "$string_function_code" -Werror-implicit-function-declaration $XOPEN_CFLAGS
 	then
 		msg_result yes
 		return 0
@@ -558,6 +584,7 @@ USE_FALLBACK_IP=n
 HAVE_BYTESWAP_H=n
 HAVE_STRDUP=n
 HAVE_STRNDUP=n
+XOPEN_CFLAGS=
 HAVE_SAMPLERATE=n
 # unset CONFIG_* variables: if check succeeds 'y', otherwise 'n'
 
@@ -634,6 +661,7 @@ check check_cc
 check check_host_cc
 check check_c11
 check check_cflags
+check check_xopen
 check check_cc_depgen
 check check_endianness
 check check_compat
