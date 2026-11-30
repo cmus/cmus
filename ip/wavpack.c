@@ -66,15 +66,17 @@ static int32_t read_bytes(void *data, void *ptr, int32_t count)
 		count--;
 		n++;
 	}
+	if (count <= 0)
+		return n;
 
 	rc = read(file->fd, ptr, count);
 	if (rc == -1) {
 		d_print("error: %s\n", strerror(errno));
-		return 0;
+		return n;
 	}
 	if (rc == 0) {
 		errno = 0;
-		return 0;
+		return n;
 	}
 	return rc + n;
 }
