@@ -177,11 +177,13 @@ static FLAC__StreamDecoderWriteStatus write_cb(const Dec *dec, const FLAC__Frame
 	depth = frame->header.bits_per_sample;
 	if (!depth)
 		depth = priv->bps;
+	if (depth > bits)
+		return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
 	nch = frame->header.channels;
 	dest = priv->buf + priv->buf_wpos;
 	for (i = 0; i < frames; i++) {
 		for (ch = 0; ch < channels; ch++) {
-			src = LE32(buf[ch % nch][i] << (bits - depth));
+			src = LE32((int32_t)((uint32_t)buf[ch % nch][i] << (bits - depth)));
 			memcpy(dest, &src, bits / 8);
 			dest += bits / 8;
 		}
@@ -236,6 +238,9 @@ static void metadata_cb(const Dec *dec, const FLAC__StreamMetadata *metadata, vo
 				const char *str = (const char *)metadata->data.vorbis_comment.comments[i].entry;
 				char *key, *val;
 
+				/* empty comments are NULL in libFLAC < 1.4 */
+				if (!str)
+					continue;
 				val = strchr(str, '=');
 				if (!val)
 					continue;
@@ -479,7 +484,7 @@ static int flac_duration(struct input_plugin_data *ip_data)
 {
 	struct flac_private *priv = ip_data->private;
 
-	return priv->duration;
+	return clamp_to_int(priv->duration);
 }
 
 static long flac_bitrate(struct input_plugin_data *ip_data)

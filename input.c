@@ -197,7 +197,20 @@ static void keyvals_add_basic_auth(struct growing_keyvals *c,
 	}
 }
 
+static int do_http_get_open(struct http_get *hg, const char *uri, int redirections);
+
 static int do_http_get(struct http_get *hg, const char *uri, int redirections)
+{
+	int rc = do_http_get_open(hg, uri, redirections);
+
+	if (rc && hg->fd >= 0) {
+		close(hg->fd);
+		hg->fd = -1;
+	}
+	return rc;
+}
+
+static int do_http_get_open(struct http_get *hg, const char *uri, int redirections)
 {
 	GROWING_KEYVALS(h);
 	int i, rc;
@@ -261,6 +274,7 @@ static int do_http_get(struct http_get *hg, const char *uri, int redirections)
 		redirloc = xstrdup(val);
 		http_get_free(hg);
 		close(hg->fd);
+		hg->fd = -1;
 
 		rc = do_http_get(hg, redirloc, redirections);
 
@@ -343,10 +357,8 @@ static int handle_line(void *data, const char *uri)
 	rpd->rc = do_http_get(&hg, uri, 0);
 	if (rpd->rc) {
 		rpd->ip->http_code = hg.code;
+		free(rpd->ip->http_reason);
 		rpd->ip->http_reason = hg.reason;
-		if (hg.fd >= 0)
-			close(hg.fd);
-
 		hg.reason = NULL;
 		http_get_free(&hg);
 		return 0;
@@ -387,6 +399,7 @@ static int open_remote(struct input_plugin *ip)
 	rc = do_http_get(&hg, d->filename, 0);
 	if (rc) {
 		ip->http_code = hg.code;
+		free(ip->http_reason);
 		ip->http_reason = hg.reason;
 		hg.reason = NULL;
 		http_get_free(&hg);
@@ -431,8 +444,20 @@ static void ip_init(struct input_plugin *ip, char *filename)
 static void ip_reset(struct input_plugin *ip, int close_fd)
 {
 	int fd = ip->data.fd;
+	int http_code = ip->http_code;
+	char *http_reason = ip->http_reason;
+
 	free(ip->data.metadata);
+	free(ip->data.icy_name);
+	free(ip->data.icy_genre);
+	free(ip->data.icy_url);
+	free(ip->data.icy_br);
 	ip_init(ip, ip->data.filename);
+
+	/* for ip_get_error_msg */
+	ip->http_code = http_code;
+	ip->http_reason = http_reason;
+
 	if (fd != -1) {
 		if (close_fd)
 			close(fd);
@@ -577,6 +602,7 @@ void ip_delete(struct input_plugin *ip)
 {
 	if (ip->open)
 		ip_close(ip);
+	free(ip->http_reason);
 	free(ip->data.filename);
 	free(ip);
 }
@@ -606,6 +632,7 @@ int ip_open(struct input_plugin *ip)
 	if (rc) {
 		d_print("opening `%s' failed: %d %s\n", ip->data.filename, rc,
 				rc == -1 ? strerror(errno) : "");
+		/* not open yet, plugin is responsible for cleaning up */
 		ip_reset(ip, 1);
 		return rc;
 	}
@@ -613,9 +640,11 @@ int ip_open(struct input_plugin *ip)
 	unsigned bits = sf_get_bits(ip->data.sf);
 	unsigned channels = sf_get_channels(ip->data.sf);
 	unsigned rate = sf_get_rate(ip->data.sf);
-	if (!bits || !channels || !rate) {
+	if (!bits || !channels || channels > CHANNELS_MAX || !rate) {
 		d_print("corrupt file: bits = %u, channels = %u, rate = %u\n",
 				bits, channels, rate);
+		ip->ops->close(&ip->data);
+		ip_reset(ip, 1);
 		return -IP_ERROR_FILE_FORMAT;
 	}
 

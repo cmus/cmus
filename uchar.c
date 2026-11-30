@@ -146,42 +146,26 @@ size_t u_strlen(const char *str)
 
 size_t u_strlen_safe(const char *str)
 {
-	const unsigned char *s = (const unsigned char *)str;
 	size_t len = 0;
+	int idx = 0;
 
-	while (*s) {
-		int l = len_tab[*s];
-
-		if (unlikely(l > 1)) {
-			/* next l - 1 bytes must be 0x10xxxxxx */
-			int c = 1;
-			do {
-				if (len_tab[s[c]] != 0) {
-					/* invalid sequence */
-					goto single_char;
-				}
-				c++;
-			} while (c < l);
-
-			/* valid sequence */
-			s += l;
-			len++;
-			continue;
-		}
-single_char:
-		/* l is -1, 0 or 1
-		 * invalid chars counted as single characters */
-		s++;
+	while (str[idx]) {
+		u_get_char(str, &idx);
 		len++;
 	}
 	return len;
+}
+
+static inline int u_is_control(uchar u)
+{
+	return u < 0x20 || (u >= 0x7f && u <= 0x9f);
 }
 
 int u_char_width(uchar u)
 {
 	int w;
 
-	if (unlikely(u < 0x20))
+	if (unlikely(u_is_control(u)))
 		goto control;
 
 	if (unlikely(!using_utf8))
@@ -281,6 +265,11 @@ void u_prev_char_pos(const char *str, int *idx)
 			break;
 		}
 
+		/* must also decode (e.g., not overlong) */
+		c = i;
+		if (u_get_char(str, &c) & U_INVALID_MASK)
+			break;
+
 		/* ok */
 		*idx = i;
 		return;
@@ -319,6 +308,9 @@ uchar u_get_char(const char *str, int *idx)
 			goto invalid;
 		u = (u << 6) | (ch & 0x3f);
 	}
+	/* overlong or out of range */
+	if (unlikely(u < min_val[len - 1] || u > max_val[len - 1]))
+		goto invalid;
 	*idx += len;
 	return u;
 invalid:
@@ -367,7 +359,7 @@ void u_set_char(char *str, size_t *idx, uchar uch)
 {
 	int i = *idx;
 
-	if (unlikely(uch <= 0x0000001fU))
+	if (unlikely(u_is_control(uch)))
 		goto invalid;
 
 	if (uch <= 0x0000007fU) {
@@ -470,7 +462,7 @@ int u_print_size(uchar uch)
 {
 	/* control characters and invalid unicode are printed as <XX>
 	 * (must match u_set_char) */
-	if ((uch <= 0x0000001fU && uch != 0) || uch > 0x0010ffffU)
+	if ((u_is_control(uch) && uch != 0) || uch > 0x0010ffffU)
 		return 4;
 	return u_char_size(uch);
 }
@@ -596,7 +588,8 @@ static uchar get_base_from_composed(uchar ch)
 	return ch;
 }
 
-static inline int do_u_strncase_equal(const char *a, const char *b, size_t len, int only_base_chars)
+static inline int do_u_strncase_equal(const char *a, const char *b, size_t len,
+		int only_base_chars, size_t *b_len)
 {
 	int ai = 0, bi = 0;
 	size_t i;
@@ -616,20 +609,28 @@ static inline int do_u_strncase_equal(const char *a, const char *b, size_t len, 
 			return 0;
 	}
 
+	if (b_len)
+		*b_len = bi;
 	return 1;
 }
 
 int u_strncase_equal(const char *a, const char *b, size_t len)
 {
-	return do_u_strncase_equal(a, b, len, 0);
+	return do_u_strncase_equal(a, b, len, 0, NULL);
 }
 
 int u_strncase_equal_base(const char *a, const char *b, size_t len)
 {
-	return do_u_strncase_equal(a, b, len, 1);
+	return do_u_strncase_equal(a, b, len, 1, NULL);
 }
 
-static inline char *do_u_strcasestr(const char *haystack, const char *needle, int only_base_chars)
+int u_strncase_equal_base_len(const char *a, const char *b, size_t len, size_t *b_len)
+{
+	return do_u_strncase_equal(a, b, len, 1, b_len);
+}
+
+static inline char *do_u_strcasestr(const char *haystack, const char *needle,
+		int only_base_chars, size_t *match_len)
 {
 	/* strlen is faster and works here */
 	int haystack_len = strlen(haystack);
@@ -640,7 +641,7 @@ static inline char *do_u_strcasestr(const char *haystack, const char *needle, in
 
 		if (haystack_len < needle_len)
 			return NULL;
-		if (do_u_strncase_equal(needle, haystack, needle_len, only_base_chars))
+		if (do_u_strncase_equal(needle, haystack, needle_len, only_base_chars, match_len))
 			return (char *)haystack;
 
 		/* skip one char */
@@ -653,12 +654,17 @@ static inline char *do_u_strcasestr(const char *haystack, const char *needle, in
 
 char *u_strcasestr(const char *haystack, const char *needle)
 {
-	return do_u_strcasestr(haystack, needle, 0);
+	return do_u_strcasestr(haystack, needle, 0, NULL);
 }
 
 char *u_strcasestr_base(const char *haystack, const char *needle)
 {
-	return do_u_strcasestr(haystack, needle, 1);
+	return do_u_strcasestr(haystack, needle, 1, NULL);
+}
+
+char *u_strcasestr_base_len(const char *haystack, const char *needle, size_t *match_len)
+{
+	return do_u_strcasestr(haystack, needle, 1, match_len);
 }
 
 char *u_strcasestr_filename(const char *haystack, const char *needle)

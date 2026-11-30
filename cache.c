@@ -115,7 +115,8 @@ static int valid_cache_entry(const struct cache_entry *e, unsigned int avail)
 		if (!e->strings[i])
 			count++;
 	}
-	if (count % 2 == 0)
+	/* filename, codec, codec_profile and key/value pairs */
+	if (count < 3 || count % 2 == 0)
 		return 0;
 	if (e->strings[str_size - 1])
 		return 0;

@@ -30,6 +30,7 @@
 #include "../xmalloc.h"
 #include "../debug.h"
 #include "../misc.h"
+#include "../utils.h"
 
 #include <mad.h>
 #include <stdio.h>
@@ -422,7 +423,7 @@ static void calc_bitrate_fast(struct nomad *nomad)
 		nomad->info.vbr = 0;
 
 	if (nomad->has_xing && (nomad->xing.flags & XING_BYTES) && nomad->xing.bytes)
-		nomad->info.avg_bitrate = (nomad->xing.bytes * 8.0) / nomad->info.duration;
+		nomad->info.avg_bitrate = clamp_to_int((nomad->xing.bytes * 8.0) / nomad->info.duration);
 	else
 		nomad->info.avg_bitrate = nomad->frame.header.bitrate;
 }
@@ -792,7 +793,7 @@ int nomad_time_seek(struct nomad *nomad, double pos)
 		int ki;
 
 		k = pos / nomad->info.duration * 100.0;
-		ki = k;
+		ki = clamp(clamp_to_int(k), 0, 99);
 		tmp_pos = ((double)ki) / 100.0 * nomad->info.duration;
 		nomad->timer.seconds = (signed int)tmp_pos;
 		nomad->timer.fraction = (tmp_pos - (double)nomad->timer.seconds) * MAD_TIMER_RESOLUTION;

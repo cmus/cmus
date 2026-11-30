@@ -24,6 +24,7 @@
 #include "../config/tremor.h"
 #endif
 #include "../comment.h"
+#include "../utils.h"
 
 #ifdef CONFIG_TREMOR
 #include <tremor/ivorbisfile.h>
@@ -257,7 +258,14 @@ static int vorbis_read(struct input_plugin_data *ip_data, char *buffer, int coun
 	default:
 		if (rc < 0) {
 			d_print("error: %d\n", rc);
-			rc = -IP_ERROR_FILE_FORMAT;
+			return -IP_ERROR_FILE_FORMAT;
+		}
+		/* links of a chained stream can have a different format */
+		vorbis_info *vi = ov_info(&priv->vf, current_section);
+		if (vi->channels != sf_get_channels(ip_data->sf) ||
+				vi->rate != sf_get_rate(ip_data->sf)) {
+			d_print("format changed in link %d\n", current_section);
+			return -IP_ERROR_FILE_FORMAT;
 		}
 		return rc;
 	}
@@ -327,7 +335,7 @@ static int vorbis_read_comments(struct input_plugin_data *ip_data,
 static int vorbis_duration(struct input_plugin_data *ip_data)
 {
 	struct vorbis_private *priv;
-	int duration;
+	double duration;
 
 	priv = ip_data->private;
 	duration = ov_time_total(&priv->vf, -1);
@@ -336,7 +344,7 @@ static int vorbis_duration(struct input_plugin_data *ip_data)
 #ifdef CONFIG_TREMOR
 	duration = (duration + 500) / 1000;
 #endif
-	return duration;
+	return clamp_to_int(duration);
 }
 
 static long vorbis_bitrate(struct input_plugin_data *ip_data)
@@ -374,14 +382,16 @@ static char *vorbis_codec_profile(struct input_plugin_data *ip_data)
 	if (b <= 0)
 		return NULL;
 
-	if (vi->channels > 2 || vi->rate < 44100) {
+	if (vi->channels > 2 || vi->rate < 44100 ||
+			b < rate_mapping_44[vi->channels - 1][0] ||
+			b > rate_mapping_44[vi->channels - 1][11]) {
 		sprintf(buf, "%ldkbps", b / 1000);
 	} else {
 		const long *map = rate_mapping_44[vi->channels - 1];
 		float q;
 		int i;
 
-		for (i = 0; i < 12-1; i++) {
+		for (i = 0; i < 12-2; i++) {
 			if (b >= map[i] && b < map[i+1])
 				break;
 		}

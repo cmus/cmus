@@ -27,6 +27,7 @@
 #include "list.h"
 #include "ui_curses.h" /* using_utf8, charset */
 #include "convert.h"
+#include "gbuf.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -138,7 +139,7 @@ static struct token *get_int_or_key(const char *str, int *idxp)
 	while (str[e]) {
 		int i, c = str[e];
 
-		if (isspace(c))
+		if (isspace((unsigned char)c))
 			goto out;
 		for (i = 0; i < NR_SPECIALS; i++) {
 			if (c == specials[i])
@@ -146,7 +147,7 @@ static struct token *get_int_or_key(const char *str, int *idxp)
 		}
 		if (c < '0' || c > '9') {
 			digits_only = 0;
-			if (!isalpha(c) && c != '_' && c != '-') {
+			if (!isalpha((unsigned char)c) && c != '_' && c != '-') {
 				set_error("unexpected '%c'", c);
 				return NULL;
 			}
@@ -210,7 +211,7 @@ static int tokenize(struct list_head *head, const char *str)
 	int idx = 0;
 
 	while (1) {
-		while (isspace(str[idx]))
+		while (isspace((unsigned char)str[idx]))
 			++idx;
 		if (str[idx] == 0)
 			break;
@@ -516,13 +517,9 @@ static char *expand_short_expr(const char *expr_short)
 	};
 
 	size_t len_expr_short = strlen(expr_short);
-	/* worst case blowup of expr_short is 31/5 (e.g. ~n1-2), so take x7:
-	 * strlen("~n1-2") == 5
-	 * strlen("(tracknumber>=1&tracknumber<=2)") == 31
-	 */
-	char *out = xnew(char, len_expr_short * 7);
+	GBUF(out);
 	char *num = NULL;
-	size_t i, i_num = 0, k = 0;
+	size_t i, i_num = 0;
 	const char *key = NULL;
 	int level = 0;
 	enum expr_type etype;
@@ -553,12 +550,12 @@ static char *expand_short_expr(const char *expr_short)
 			/* Fall through */
 			case '!':
 			case '|':
-				out[k++] = c;
+				gbuf_add_ch(&out, c);
 				stack4_push(&state_stack, ST_SKIP_SPACE);
 				break;
 			case ')':
 				level--;
-				out[k++] = c;
+				gbuf_add_ch(&out, c);
 				stack4_push(&state_stack, ST_EXPECT_OP);
 				stack4_push(&state_stack, ST_SKIP_SPACE);
 				break;
@@ -567,7 +564,6 @@ static char *expand_short_expr(const char *expr_short)
 					set_error("')' expected");
 					goto error_exit;
 				}
-				out[k++] = c;
 				break;
 			default:
 				set_error("unexpected '%c'", c);
@@ -584,29 +580,28 @@ static char *expand_short_expr(const char *expr_short)
 			etype = lookup_key_type(key);
 			if (etype == EXPR_INT) {
 				stack4_push(&state_stack, ST_EXPECT_INT);
-				out[k++] = '(';
+				gbuf_add_ch(&out, '(');
 			} else if (etype == EXPR_STR) {
 				stack4_push(&state_stack, ST_EXPECT_STR);
 			} else if (etype != EXPR_BOOL) {
 				BUG("wrong etype: %d\n", etype);
 			}
-			strcpy(out+k, key);
-			k += strlen(key);
+			gbuf_add_str(&out, key);
 			stack4_push(&state_stack, ST_SKIP_SPACE);
 			break;
 		case ST_EXPECT_OP:
 			if (c == '~' || c == '(' || c == '!')
-				out[k++] = '&';
+				gbuf_add_ch(&out, '&');
 			i--;
 			stack4_replace_top(&state_stack, ST_SKIP_SPACE);
 			break;
 		case ST_EXPECT_INT:
 			if (c == '<' || c == '>') {
-				out[k++] = c;
+				gbuf_add_ch(&out, c);
 				stack4_replace_top(&state_stack, ST_IN_INT);
 			} else if (c == '-') {
-				out[k++] = '<';
-				out[k++] = '=';
+				gbuf_add_ch(&out, '<');
+				gbuf_add_ch(&out, '=');
 				stack4_replace_top(&state_stack, ST_IN_INT);
 			} else if (isdigit(c)) {
 				if (!num)
@@ -620,11 +615,11 @@ static char *expand_short_expr(const char *expr_short)
 			break;
 		case ST_IN_INT:
 			if (isdigit(c)) {
-				out[k++] = c;
+				gbuf_add_ch(&out, c);
 			} else {
 				i -= 1;
 				stack4_pop(&state_stack);
-				out[k++] = ')';
+				gbuf_add_ch(&out, ')');
 			}
 			break;
 		case ST_MEM_INT:
@@ -632,19 +627,18 @@ static char *expand_short_expr(const char *expr_short)
 				num[i_num++] = c;
 			} else {
 				if (c == '-') {
-					out[k++] = '>';
-					out[k++] = '=';
+					gbuf_add_ch(&out, '>');
+					gbuf_add_ch(&out, '=');
 					stack4_replace_top(&state_stack, ST_IN_2ND_INT);
 				} else {
-					out[k++] = '=';
+					gbuf_add_ch(&out, '=');
 					i--;
 					stack4_pop(&state_stack);
 				}
-				strncpy(out+k, num, i_num);
-				k += i_num;
+				gbuf_add_bytes(&out, num, i_num);
 				i_num = 0;
 				if (c != '-')
-					out[k++] = ')';
+					gbuf_add_ch(&out, ')');
 			}
 			break;
 		case ST_IN_2ND_INT:
@@ -654,45 +648,43 @@ static char *expand_short_expr(const char *expr_short)
 				i--;
 				stack4_pop(&state_stack);
 				if (i_num > 0) {
-					out[k++] = '&';
-					strcpy(out+k, key);
-					k += strlen(key);
-					out[k++] = '<';
-					out[k++] = '=';
-					strncpy(out+k, num, i_num);
-					k += i_num;
+					gbuf_add_ch(&out, '&');
+					gbuf_add_str(&out, key);
+					gbuf_add_ch(&out, '<');
+					gbuf_add_ch(&out, '=');
+					gbuf_add_bytes(&out, num, i_num);
 				}
-				out[k++] = ')';
+				gbuf_add_ch(&out, ')');
 			}
 			break;
 		case ST_EXPECT_STR:
-			out[k++] = '=';
+			gbuf_add_ch(&out, '=');
 			if (c == '"') {
 				stack4_replace_top(&state_stack, ST_IN_QUOTE_STR);
-				out[k++] = c;
+				gbuf_add_ch(&out, c);
 			} else {
 				stack4_replace_top(&state_stack, ST_IN_STR);
-				out[k++] = '"';
-				out[k++] = '*';
-				out[k++] = c;
+				gbuf_add_ch(&out, '"');
+				gbuf_add_ch(&out, '*');
+				gbuf_add_ch(&out, c);
 			}
 			break;
 		case ST_IN_QUOTE_STR:
 			if (c == '"' && expr_short[i-1] != '\\') {
 				stack4_pop(&state_stack);
 			}
-			out[k++] = c;
+			gbuf_add_ch(&out, c);
 			break;
 		case ST_IN_STR:
 			/* isalnum() doesn't work for multi-byte characters */
 			if (c != '~' && c != '!' && c != '|' &&
 					c != '(' && c != ')' && c != '\0') {
-				out[k++] = c;
+				gbuf_add_ch(&out, c);
 			} else {
-				while (k > 0 && out[k-1] == ' ')
-					k--;
-				out[k++] = '*';
-				out[k++] = '"';
+				while (out.len > 0 && out.buffer[out.len - 1] == ' ')
+					out.buffer[--out.len] = '\0';
+				gbuf_add_ch(&out, '*');
+				gbuf_add_ch(&out, '"');
 				i--;
 				stack4_pop(&state_stack);
 			}
@@ -706,14 +698,14 @@ static char *expand_short_expr(const char *expr_short)
 	if (num)
 		free(num);
 
-	d_print("expanded \"%s\" to \"%s\"\n", expr_short, out);
+	d_print("expanded \"%s\" to \"%s\"\n", expr_short, out.buffer);
 
-	return out;
+	return gbuf_steal(&out);
 
 error_exit:
 	if (num)
 		free(num);
-	free(out);
+	gbuf_free(&out);
 	return NULL;
 }
 

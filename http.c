@@ -95,14 +95,14 @@ int http_parse_uri(const char *uri, struct http_uri *u)
 		start = colon;
 
 		port = 0;
-		while (*colon >= '0' && *colon <= '9') {
+		while (*colon >= '0' && *colon <= '9' && port <= 65535) {
 			port *= 10;
 			port += *colon - '0';
 			colon++;
 		}
 		u->port = port;
 
-		if (colon == start || (*colon != 0 && *colon != '/')) {
+		if (colon == start || port > 65535 || (*colon != 0 && *colon != '/')) {
 			http_free_uri(u);
 			return -1;
 		}
@@ -217,6 +217,7 @@ int http_open(struct http_get *hg, int timeout_ms)
 close_exit:
 	save = errno;
 	close(hg->fd);
+	hg->fd = -1;
 	errno = save;
 	return -1;
 }
@@ -343,6 +344,8 @@ static int http_parse_response(char *str, struct http_get *hg)
 
 	hg->code = 0;
 	while (*str >= '0' && *str <= '9') {
+		if (hg->code > 999)
+			return -2;
 		hg->code *= 10;
 		hg->code += *str - '0';
 		str++;

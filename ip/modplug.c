@@ -29,6 +29,7 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <limits.h>
 
 struct mod_private {
 	ModPlugFile *file;
@@ -48,6 +49,8 @@ static int mod_open(struct input_plugin_data *ip_data)
 		return -IP_ERROR_ERRNO;
 	if (lseek(ip_data->fd, 0, SEEK_SET) == -1)
 		return -IP_ERROR_ERRNO;
+	if (size > INT_MAX)
+		return -IP_ERROR_FILE_FORMAT;
 
 	contents = xnew(char, size);
 	rc = read_all(ip_data->fd, contents, size);

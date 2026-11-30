@@ -112,16 +112,16 @@ static void print_double(double num)
 }
 
 /* print '{,-}{h:,}mm:ss' */
-static void print_time(int t)
+static void print_time(int time)
 {
-	int h, m, s;
+	unsigned int t = time, h, m, s;
 	char stack[32];
 	int neg = 0;
 	int p = 0;
 
-	if (t < 0) {
+	if (time < 0) {
 		neg = 1;
-		t *= -1;
+		t = -(unsigned int)time;
 	}
 	h = t / 3600;
 	t = t % 3600;
@@ -346,7 +346,7 @@ static uchar format_skip_cond_expr(const char *format, int *s)
 		}
 		if (u == '.')
 			u = u_get_char(format, s);
-		while (isdigit(u)) {
+		while (u_is_digit(u)) {
 			u = u_get_char(format, s);
 		}
 		if (u == '{') {
@@ -366,7 +366,7 @@ static uchar format_skip_cond_expr(const char *format, int *s)
 					u = u_get_char(format, s);
 				if (u == '.')
 					u = u_get_char(format, s);
-				while (isdigit(u))
+				while (u_is_digit(u))
 					u = u_get_char(format, s);
 				if (u == 0)
 					return 0;
@@ -470,7 +470,7 @@ static void format_parse(int str_width, const char *format, const struct format_
 			u = u_get_char(format, &s);
 		}
 		width = 0;
-		while (isdigit(u)) {
+		while (u_is_digit(u)) {
 			/* minimum length of this field */
 			width *= 10;
 			width += u - '0';
@@ -645,7 +645,7 @@ static int format_valid_sub(const char *format, const struct format_option *fopt
 				pad_zero = 1;
 				u = u_get_char(format, &s);
 			}
-			while (isdigit(u))
+			while (u_is_digit(u))
 				u = u_get_char(format, &s);
 			if (u == '%')
 				u = u_get_char(format, &s);

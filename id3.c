@@ -32,6 +32,7 @@
 #include <string.h>
 #include <strings.h>
 #include <limits.h>
+#include <math.h>
 
 enum {
 	ID3_ENCODING_ISO_8859_1 = 0x00,
@@ -75,6 +76,7 @@ struct v2_frame_header {
 #define V2_HEADER_EXPERIMENTAL	(1 << 5)
 #define V2_HEADER_FOOTER	(1 << 4)
 
+#define V2_FRAME_GROUPING	(1 << 6)
 #define V2_FRAME_COMPRESSED	(1 << 3) /* great idea!!1 */
 #define V2_FRAME_ENCRYPTHED	(1 << 2) /* wow, this is very neat! */
 #define V2_FRAME_UNSYNC		(1 << 1)
@@ -470,7 +472,14 @@ static int v2_3_0_frame_header_parse(struct v2_frame_header *header, const char 
 		header->id[i] = buf[i];
 	}
 	get_u32((const unsigned char *)(buf + 4), &header->size);
-	header->flags = (buf[8] << 8) | buf[9];
+	/* v2.3 has different format flags, and no unsync or length indicator */
+	header->flags = 0;
+	if (buf[9] & 0x80)
+		header->flags |= V2_FRAME_COMPRESSED;
+	if (buf[9] & 0x40)
+		header->flags |= V2_FRAME_ENCRYPTHED;
+	if (buf[9] & 0x20)
+		header->flags |= V2_FRAME_GROUPING;
 	if (header->size == 0)
 		return 0;
 	id3_debug("%c%c%c%c %d\n", header->id[0], header->id[1], header->id[2],
@@ -490,7 +499,7 @@ static int v2_4_0_frame_header_parse(struct v2_frame_header *header, const char 
 	}
 	if (!u32_unsync((const unsigned char *)(buf + 4), &header->size))
 		return 0;
-	header->flags = (buf[8] << 8) | buf[9];
+	header->flags = ((unsigned char)buf[8] << 8) | (unsigned char)buf[9];
 	if (header->size == 0)
 		return 0;
 	id3_debug("%c%c%c%c %d\n", header->id[0], header->id[1], header->id[2],
@@ -743,7 +752,7 @@ static void decode_normal(struct id3tag *id3, const char *buf, int len, int enco
 static size_t id3_skiplen(const char *buf, size_t len, int encoding)
 {
 	if (encoding == ID3_ENCODING_ISO_8859_1 || encoding == ID3_ENCODING_UTF_8) {
-		return strlen(buf) + 1;
+		return strnlen(buf, len) + 1;
 	} else {
 		int i = 0;
 		while (i + 1 < len) {
@@ -927,7 +936,7 @@ static void decode_rva2(struct id3tag *id3, const char *buf, int len)
 	get_i16((unsigned char *)buf, &volume_adj);
 	buf += 2;
 
-	peak_bits = *buf++;
+	peak_bits = (unsigned char)*buf++;
 
 	if (peak_bits == 0)
 		id3_debug("no peak data\n");
@@ -955,7 +964,7 @@ static void decode_rva2(struct id3tag *id3, const char *buf, int len)
 
 	if (peak_bytes) {
 		peak_str = xnew(char, 32);
-		snprintf(peak_str, 32, "%lf", ((double)peak * (1 << peak_shift)) / INT_MAX);
+		snprintf(peak_str, 32, "%lf", ldexp(peak, peak_shift) / INT_MAX);
 
 		add_v2(id3, audiophile_rg ? ID3_RG_ALBUM_PEAK : ID3_RG_TRACK_PEAK, peak_str);
 	}
@@ -993,6 +1002,9 @@ static void v2_add_frame(struct id3tag *id3, struct v2_frame_header *fh, const c
 		decode_ufid(id3, buf, fh->size);
 		return;
 	}
+
+	if (fh->size < 1)
+		return;
 
 	encoding = *buf++;
 	len = fh->size - 1;
@@ -1042,29 +1054,29 @@ static void unsync(unsigned char *buf, int *lenp)
 
 static int v2_read(struct id3tag *id3, int fd, const struct v2_header *header)
 {
+	struct byte_reader r, frame;
+	const char *p;
 	char *buf;
 	int rc, buf_size;
-	int frame_start, i;
 	int frame_header_size;
 
 	buf_size = header->size;
 	buf = xnew(char, buf_size);
 	rc = read_all(fd, buf, buf_size);
-	if (rc == -1) {
+	if (rc != buf_size) {
 		free(buf);
-		return rc;
+		return rc == -1 ? rc : -2;
 	}
+	r = (struct byte_reader){ buf, buf_size };
 
-	frame_start = 0;
 	if (header->flags & V2_HEADER_EXTENDED) {
 		struct v2_extended_header ext;
 
-		if (!v2_extended_header_parse(&ext, buf) || ext.size > buf_size) {
+		if (r.len < 4 || !v2_extended_header_parse(&ext, r.p) || !br_take(&r, ext.size)) {
 			id3_debug("extended header corrupted\n");
 			free(buf);
 			return -2;
 		}
-		frame_start = ext.size;
 		/* should check if update flag is set */
 	}
 
@@ -1072,27 +1084,34 @@ static int v2_read(struct id3tag *id3, int fd, const struct v2_header *header)
 	if (header->ver_major == 2)
 		frame_header_size = 6;
 
-	i = frame_start;
-	while (i < buf_size - frame_header_size) {
+	while ((p = br_take(&r, frame_header_size))) {
 		struct v2_frame_header fh;
-		int len_unsync;
 
 		if (header->ver_major == 2) {
-			if (!v2_2_0_frame_header_parse(&fh, buf + i))
+			if (!v2_2_0_frame_header_parse(&fh, p))
 				break;
 		} else if (header->ver_major == 3) {
-			if (!v2_3_0_frame_header_parse(&fh, buf + i))
+			if (!v2_3_0_frame_header_parse(&fh, p))
 				break;
 		} else {
 			/* assume v2.4 */
-			if (!v2_4_0_frame_header_parse(&fh, buf + i))
+			if (!v2_4_0_frame_header_parse(&fh, p))
 				break;
 		}
 
-		i += frame_header_size;
-
-		if (fh.size > buf_size - i) {
+		if (!br_sub(&r, fh.size, &frame)) {
 			id3_debug("frame too big\n");
+			break;
+		}
+
+		if (fh.flags & (V2_FRAME_COMPRESSED | V2_FRAME_ENCRYPTHED)) {
+			id3_debug("skipping compressed or encrypted frame\n");
+			continue;
+		}
+
+		/* the group id byte comes before the data length indicator */
+		if ((fh.flags & V2_FRAME_GROUPING) && !br_take(&frame, 1)) {
+			id3_debug("frame too small\n");
 			break;
 		}
 
@@ -1100,18 +1119,20 @@ static int v2_read(struct id3tag *id3, int fd, const struct v2_header *header)
 			/*
 			 * Ignore the frame length 4-byte field
 			 */
-			i	+= 4;
-			fh.size	-= 4;
+			if (!br_take(&frame, 4)) {
+				id3_debug("frame too small\n");
+				break;
+			}
 		}
 
-		len_unsync = fh.size;
+		fh.size = frame.len;
+		if ((fh.flags & V2_FRAME_UNSYNC) || (header->flags & V2_HEADER_UNSYNC)) {
+			int len = frame.len;
+			unsync((unsigned char *)frame.p, &len);
+			fh.size = len;
+		}
 
-		if ((fh.flags & V2_FRAME_UNSYNC) || (header->flags & V2_HEADER_UNSYNC))
-			unsync((unsigned char *)(buf + i), (int *)&fh.size);
-
-		v2_add_frame(id3, &fh, buf + i);
-
-		i += len_unsync;
+		v2_add_frame(id3, &fh, frame.p);
 	}
 
 	free(buf);
@@ -1167,7 +1188,7 @@ int id3_read_tags(struct id3tag *id3, int fd, unsigned int flags)
 		rc = read_all(fd, buf, 10);
 		if (rc == -1)
 			goto rc_error;
-		if (v2_header_parse(&header, buf)) {
+		if (rc == 10 && v2_header_parse(&header, buf)) {
 			rc = v2_read(id3, fd, &header);
 			if (rc)
 				goto rc_error;
@@ -1181,6 +1202,8 @@ int id3_read_tags(struct id3tag *id3, int fd, unsigned int flags)
 			rc = read_all(fd, buf, 138);
 			if (rc == -1)
 				goto rc_error;
+			if (rc != 138)
+				goto error;
 
 			if (is_v1(buf + 10)) {
 				if (flags & ID3_V1) {
