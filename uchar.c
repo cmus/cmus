@@ -146,32 +146,11 @@ size_t u_strlen(const char *str)
 
 size_t u_strlen_safe(const char *str)
 {
-	const unsigned char *s = (const unsigned char *)str;
 	size_t len = 0;
+	int idx = 0;
 
-	while (*s) {
-		int l = len_tab[*s];
-
-		if (unlikely(l > 1)) {
-			/* next l - 1 bytes must be 0x10xxxxxx */
-			int c = 1;
-			do {
-				if (len_tab[s[c]] != 0) {
-					/* invalid sequence */
-					goto single_char;
-				}
-				c++;
-			} while (c < l);
-
-			/* valid sequence */
-			s += l;
-			len++;
-			continue;
-		}
-single_char:
-		/* l is -1, 0 or 1
-		 * invalid chars counted as single characters */
-		s++;
+	while (str[idx]) {
+		u_get_char(str, &idx);
 		len++;
 	}
 	return len;
@@ -281,6 +260,11 @@ void u_prev_char_pos(const char *str, int *idx)
 			break;
 		}
 
+		/* must also decode (e.g., not overlong) */
+		c = i;
+		if (u_get_char(str, &c) & U_INVALID_MASK)
+			break;
+
 		/* ok */
 		*idx = i;
 		return;
@@ -319,6 +303,9 @@ uchar u_get_char(const char *str, int *idx)
 			goto invalid;
 		u = (u << 6) | (ch & 0x3f);
 	}
+	/* overlong or out of range */
+	if (unlikely(u < min_val[len - 1] || u > max_val[len - 1]))
+		goto invalid;
 	*idx += len;
 	return u;
 invalid:
