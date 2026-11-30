@@ -374,14 +374,16 @@ static char *vorbis_codec_profile(struct input_plugin_data *ip_data)
 	if (b <= 0)
 		return NULL;
 
-	if (vi->channels > 2 || vi->rate < 44100) {
+	if (vi->channels > 2 || vi->rate < 44100 ||
+			b < rate_mapping_44[vi->channels - 1][0] ||
+			b > rate_mapping_44[vi->channels - 1][11]) {
 		sprintf(buf, "%ldkbps", b / 1000);
 	} else {
 		const long *map = rate_mapping_44[vi->channels - 1];
 		float q;
 		int i;
 
-		for (i = 0; i < 12-1; i++) {
+		for (i = 0; i < 12-2; i++) {
 			if (b >= map[i] && b < map[i+1])
 				break;
 		}
