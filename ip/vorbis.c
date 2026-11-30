@@ -24,6 +24,7 @@
 #include "../config/tremor.h"
 #endif
 #include "../comment.h"
+#include "../utils.h"
 
 #ifdef CONFIG_TREMOR
 #include <tremor/ivorbisfile.h>
@@ -334,7 +335,7 @@ static int vorbis_read_comments(struct input_plugin_data *ip_data,
 static int vorbis_duration(struct input_plugin_data *ip_data)
 {
 	struct vorbis_private *priv;
-	int duration;
+	double duration;
 
 	priv = ip_data->private;
 	duration = ov_time_total(&priv->vf, -1);
@@ -343,7 +344,7 @@ static int vorbis_duration(struct input_plugin_data *ip_data)
 #ifdef CONFIG_TREMOR
 	duration = (duration + 500) / 1000;
 #endif
-	return duration;
+	return clamp_to_int(duration);
 }
 
 static long vorbis_bitrate(struct input_plugin_data *ip_data)

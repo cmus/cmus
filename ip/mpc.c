@@ -437,7 +437,7 @@ static char *mpc_codec_profile(struct input_plugin_data *ip_data)
 		while (*profile == '\'')
 			profile++;
 		s = xstrdup(profile);
-		for (i = strlen(s) - 1; s[i] == '\'' && i >= 0; i--)
+		for (i = strlen(s) - 1; i >= 0 && s[i] == '\''; i--)
 			s[i] = '\0';
 	}
 

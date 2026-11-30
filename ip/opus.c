@@ -21,6 +21,7 @@
 #include "../read_wrapper.h"
 #include "../debug.h"
 #include "../comment.h"
+#include "../utils.h"
 
 #include <opusfile.h>
 
@@ -276,7 +277,7 @@ static int opus_duration(struct input_plugin_data *ip_data)
 	if (samples < 0)
 		return -IP_ERROR_FUNCTION_NOT_SUPPORTED;
 
-	return samples / SAMPLING_RATE;
+	return clamp_to_int(samples / SAMPLING_RATE);
 }
 
 static long opus_bitrate(struct input_plugin_data *ip_data)
