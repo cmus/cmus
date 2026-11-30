@@ -424,16 +424,31 @@ static int aac_duration(struct input_plugin_data *ip_data)
 	struct aac_private *priv = ip_data->private;
 	NeAACDecFrameInfo frame_info;
 	int samples = 0, bytes = 0, frames = 0;
-	off_t file_size;
+	int saved_len, saved_pos, rc;
+	off_t file_size, pos;
+	char *saved;
+
+	/* this can be called during playback, so restore the read state after */
+	pos = lseek(ip_data->fd, 0, SEEK_CUR);
+	if (pos == -1)
+		return -IP_ERROR_FUNCTION_NOT_SUPPORTED;
+	saved = xnew(char, BUFFER_SIZE);
+	memcpy(saved, priv->rbuf, BUFFER_SIZE);
+	saved_len = priv->rbuf_len;
+	saved_pos = priv->rbuf_pos;
 
 	file_size = lseek(ip_data->fd, 0, SEEK_END);
-	if (file_size == -1)
-		return -IP_ERROR_FUNCTION_NOT_SUPPORTED;
+	if (file_size == -1) {
+		rc = -IP_ERROR_FUNCTION_NOT_SUPPORTED;
+		goto out;
+	}
 
 	/* Seek to the middle of the file. There is almost always silence at
 	 * the beginning, which gives wrong results. */
-	if (lseek(ip_data->fd, file_size/2, SEEK_SET) == -1)
-		return -IP_ERROR_FUNCTION_NOT_SUPPORTED;
+	if (lseek(ip_data->fd, file_size/2, SEEK_SET) == -1) {
+		rc = -IP_ERROR_FUNCTION_NOT_SUPPORTED;
+		goto out;
+	}
 
 	priv->rbuf_pos = 0;
 	priv->rbuf_len = 0;
@@ -456,10 +471,12 @@ static int aac_duration(struct input_plugin_data *ip_data)
 		buffer_consume(ip_data, frame_info.bytesconsumed);
 	}
 
-	if (frames == 0)
-		return -IP_ERROR_FUNCTION_NOT_SUPPORTED;
-
 	NeAACDecPostSeekReset(priv->decoder, 0);
+
+	if (frames == 0) {
+		rc = -IP_ERROR_FUNCTION_NOT_SUPPORTED;
+		goto out;
+	}
 
 	samples /= frames;
 	samples /= priv->channels;
@@ -470,7 +487,17 @@ static int aac_duration(struct input_plugin_data *ip_data)
 
 	priv->object_type = frame_info.object_type;
 
-	return ((file_size / bytes) * samples) / priv->sample_rate;
+	rc = ((file_size / bytes) * samples) / priv->sample_rate;
+out:
+	/* the decoder reused its sample buffer, so drop any pending overflow */
+	priv->overflow_buf_len = 0;
+	memcpy(priv->rbuf, saved, BUFFER_SIZE);
+	priv->rbuf_len = saved_len;
+	priv->rbuf_pos = saved_pos;
+	free(saved);
+	if (lseek(ip_data->fd, pos, SEEK_SET) == -1)
+		return -IP_ERROR_FUNCTION_NOT_SUPPORTED;
+	return rc;
 }
 
 static long aac_bitrate(struct input_plugin_data *ip_data)
