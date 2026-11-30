@@ -217,6 +217,7 @@ int http_open(struct http_get *hg, int timeout_ms)
 close_exit:
 	save = errno;
 	close(hg->fd);
+	hg->fd = -1;
 	errno = save;
 	return -1;
 }
