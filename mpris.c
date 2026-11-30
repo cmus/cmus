@@ -364,6 +364,31 @@ static int mpris_msg_append_sas_dict(sd_bus_message *m, const char *a,
 	return 0;
 }
 
+/* the dbus connection closes if invalid data is sent */
+static int mpris_msg_append_utf8_ss_dict(sd_bus_message *m, const char *a,
+		const char *b)
+{
+	char *corrected = xnew(char, u_str_print_size(b));
+	int rc;
+
+	u_to_utf8(corrected, b);
+	rc = mpris_msg_append_ss_dict(m, a, corrected);
+	free(corrected);
+	return rc;
+}
+
+static int mpris_msg_append_utf8_sas_dict(sd_bus_message *m, const char *a,
+		const char *b)
+{
+	char *corrected = xnew(char, u_str_print_size(b));
+	int rc;
+
+	u_to_utf8(corrected, b);
+	rc = mpris_msg_append_sas_dict(m, a, corrected);
+	free(corrected);
+	return rc;
+}
+
 static int mpris_uri_path_char_ok(unsigned char c)
 {
 	/* RFC 3986 unreserved characters, plus '/' */
@@ -442,48 +467,32 @@ static int mpris_metadata(sd_bus *_bus, const char *_path,
 		dur *= 1000 * 1000;
 		CK(mpris_msg_append_sx_dict(reply, "mpris:length", dur));
 
-		//The dbus connection closes if invalid data is sent.
-		//As a *temporary* fix, ensure all strings are encoded in utf8.
 		if (ti->artist) {
-			char corrected[u_str_print_size(ti->artist)];
-			u_to_utf8(corrected, ti->artist);
-			CK(mpris_msg_append_sas_dict(reply,
-					"xesam:artist", corrected));
+			CK(mpris_msg_append_utf8_sas_dict(reply, "xesam:artist",
+					ti->artist));
 		}
 		if (ti->title) {
-			char corrected[u_str_print_size(ti->title)];
-			u_to_utf8(corrected, ti->title);
-			CK(mpris_msg_append_ss_dict(reply,
-					"xesam:title", corrected));
+			CK(mpris_msg_append_utf8_ss_dict(reply, "xesam:title",
+					ti->title));
 		} else {
-			char corrected[u_str_print_size(path_basename(ti->filename))];
-			u_to_utf8(corrected, path_basename(ti->filename));
-			CK(mpris_msg_append_ss_dict(reply,
-				"xesam:title", corrected));
+			CK(mpris_msg_append_utf8_ss_dict(reply, "xesam:title",
+					path_basename(ti->filename)));
 		}
 		if (ti->album) {
-			char corrected[u_str_print_size(ti->album)];
-			u_to_utf8(corrected, ti->album);
-			CK(mpris_msg_append_ss_dict(reply,
-					"xesam:album", corrected));
+			CK(mpris_msg_append_utf8_ss_dict(reply, "xesam:album",
+					ti->album));
 		}
 		if (ti->albumartist) {
-			char corrected[u_str_print_size(ti->albumartist)];
-			u_to_utf8(corrected, ti->albumartist);
-			CK(mpris_msg_append_sas_dict(reply,
-					"xesam:albumArtist", corrected));
+			CK(mpris_msg_append_utf8_sas_dict(reply, "xesam:albumArtist",
+					ti->albumartist));
 		}
 		if (ti->genre) {
-			char corrected[u_str_print_size(ti->genre)];
-			u_to_utf8(corrected, ti->genre);
-			CK(mpris_msg_append_sas_dict(reply,
-					"xesam:genre", corrected));
+			CK(mpris_msg_append_utf8_sas_dict(reply, "xesam:genre",
+					ti->genre));
 		}
 		if (ti->comment) {
-			char corrected[u_str_print_size(ti->comment)];
-			u_to_utf8(corrected, ti->comment);
-			CK(mpris_msg_append_sas_dict(reply,
-					"xesam:comment", corrected));
+			CK(mpris_msg_append_utf8_sas_dict(reply, "xesam:comment",
+					ti->comment));
 		}
 		if (ti->bpm != -1)
 			CK(mpris_msg_append_si_dict(reply, "xesam:audioBPM",
