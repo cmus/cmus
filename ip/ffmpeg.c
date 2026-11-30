@@ -42,6 +42,15 @@ struct ffmpeg_private {
 	SwrContext *swr;
 	int stream_index;
 
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 24, 100)
+	AVChannelLayout swr_in_layout;
+#else
+	uint64_t swr_in_layout;
+	int swr_in_channels;
+#endif
+	int swr_in_format;
+	int swr_in_rate;
+
 	AVPacket *pkt;
 	AVFrame *frame;
 	double seek_ts;
@@ -121,7 +130,7 @@ static int ffmpeg_open_input(struct input_plugin_data *ip_data,
 	codec = avcodec_find_decoder(cp->codec_id);
 	if (!codec) {
 		d_print("codec (id: %d, name: %s) not found\n",
-				cc->codec_id, avcodec_get_name(cc->codec_id));
+				cp->codec_id, avcodec_get_name(cp->codec_id));
 		err = -IP_ERROR_UNSUPPORTED_FILE_TYPE;
 		goto err_silent;
 	}
@@ -134,6 +143,17 @@ static int ffmpeg_open_input(struct input_plugin_data *ip_data,
 				cc->codec_id, avcodec_get_name(cc->codec_id));
 		err = -IP_ERROR_UNSUPPORTED_FILE_TYPE;
 		goto err;
+	}
+
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 24, 100)
+	int channels = cc->ch_layout.nb_channels;
+#else
+	int channels = cc->channels;
+#endif
+	if (channels < 1 || channels > CHANNELS_MAX) {
+		d_print("unsupported channel count: %d\n", channels);
+		err = -IP_ERROR_SAMPLE_FORMAT;
+		goto err_silent;
 	}
 
 	priv->format_ctx = ic;
@@ -225,6 +245,9 @@ static void ffmpeg_free(struct ffmpeg_private *priv)
 	avformat_close_input(&priv->format_ctx);
 
 	swr_free(&priv->swr);
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 24, 100)
+	av_channel_layout_uninit(&priv->swr_in_layout);
+#endif
 
 	av_frame_free(&priv->frame);
 	av_packet_free(&priv->pkt);
@@ -251,6 +274,14 @@ static int ffmpeg_open(struct input_plugin_data *ip_data)
 	ffmpeg_set_sf_and_swr_opts(priv.swr, priv.codec_ctx,
 			&ip_data->sf, &out_sample_fmt);
 	swr_init(priv.swr);
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 24, 100)
+	av_channel_layout_copy(&priv.swr_in_layout, &priv.codec_ctx->ch_layout);
+#else
+	priv.swr_in_layout = av_get_default_channel_layout(priv.codec_ctx->channels);
+	priv.swr_in_channels = priv.codec_ctx->channels;
+#endif
+	priv.swr_in_format = priv.codec_ctx->sample_fmt;
+	priv.swr_in_rate = priv.codec_ctx->sample_rate;
 
 	err = ffmpeg_init_swr_frame(&priv, ip_data->sf, out_sample_fmt);
 	if (err < 0) {
@@ -313,9 +344,9 @@ static void ffmpeg_skip_frame_part(struct ffmpeg_private *priv)
 
 	int bps = av_get_bytes_per_sample(priv->frame->format);
 #if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 24, 100)
-	int channels = priv->codec_ctx->ch_layout.nb_channels;
+	int channels = priv->frame->ch_layout.nb_channels;
 #else
-	int channels = priv->codec_ctx->channels;
+	int channels = priv->frame->channels;
 #endif
 
 	priv->frame->nb_samples -= priv->skip_samples;
@@ -380,9 +411,57 @@ err:
 	return -IP_ERROR_INTERNAL;
 }
 
+static int ffmpeg_update_swr(struct ffmpeg_private *priv)
+{
+	AVFrame *frame = priv->frame;
+	int res;
+
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 24, 100)
+	if (frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC)
+		av_channel_layout_default(&frame->ch_layout, frame->ch_layout.nb_channels);
+	if (!av_channel_layout_compare(&frame->ch_layout, &priv->swr_in_layout) &&
+			frame->format == priv->swr_in_format &&
+			frame->sample_rate == priv->swr_in_rate)
+		return 0;
+#else
+	if (!frame->channel_layout)
+		frame->channel_layout = av_get_default_channel_layout(frame->channels);
+	if (frame->channel_layout == priv->swr_in_layout &&
+			frame->channels == priv->swr_in_channels &&
+			frame->format == priv->swr_in_format &&
+			frame->sample_rate == priv->swr_in_rate)
+		return 0;
+#endif
+
+	d_print("input format changed, reconfiguring swr\n");
+	swr_close(priv->swr);
+	res = swr_config_frame(priv->swr, priv->swr_frame, frame);
+	if (res >= 0)
+		res = swr_init(priv->swr);
+	if (res < 0) {
+		d_print("%s\n", ffmpeg_errmsg(res));
+		return -IP_ERROR_INTERNAL;
+	}
+
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 24, 100)
+	av_channel_layout_uninit(&priv->swr_in_layout);
+	av_channel_layout_copy(&priv->swr_in_layout, &frame->ch_layout);
+#else
+	priv->swr_in_layout = frame->channel_layout;
+	priv->swr_in_channels = frame->channels;
+#endif
+	priv->swr_in_format = frame->format;
+	priv->swr_in_rate = frame->sample_rate;
+	return 0;
+}
+
 static int ffmpeg_convert_frame(struct ffmpeg_private *priv)
 {
-	int res = swr_convert(priv->swr,
+	int res = ffmpeg_update_swr(priv);
+	if (res < 0)
+		return res;
+
+	res = swr_convert(priv->swr,
 			priv->swr_frame->extended_data,
 			priv->swr_frame_samples_cap,
 			(const uint8_t **)priv->frame->extended_data,
