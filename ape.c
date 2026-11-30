@@ -38,11 +38,11 @@ static const char preamble[PREAMBLE_SIZE] = { 'A', 'P', 'E', 'T', 'A', 'G', 'E',
 #define HEADER_SIZE (32)
 
 /* returns position of APE header or -1 if not found */
-static int find_ape_tag_slow(int fd)
+static off_t find_ape_tag_slow(int fd)
 {
 	char buf[4096];
 	int match = 0;
-	int pos = 0;
+	off_t pos = 0;
 
 	/* seek to start of file */
 	if (lseek(fd, pos, SEEK_SET) == -1)
@@ -61,7 +61,8 @@ static int find_ape_tag_slow(int fd)
 
 		for (i = 0; i < got; i++) {
 			if (buf[i] != preamble[match]) {
-				match = 0;
+				/* the preamble only starts with one 'A' */
+				match = buf[i] == preamble[0];
 				continue;
 			}
 
@@ -101,7 +102,7 @@ static int read_header(int fd, struct ape_header *h)
  */
 static int find_ape_tag(int fd, struct ape_header *h, int slow)
 {
-	int pos;
+	off_t pos;
 
 	if (lseek(fd, -HEADER_SIZE, SEEK_END) == -1)
 		return 0;
