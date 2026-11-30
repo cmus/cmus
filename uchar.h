@@ -43,6 +43,16 @@ static inline int u_is_unicode(uchar uch)
 }
 
 /*
+ * @uch  potential unicode character
+ *
+ * Returns 1 if @uch is an ASCII digit (i.e., isdigit), 0 otherwise
+ */
+static inline int u_is_digit(uchar u)
+{
+	return u >= '0' && u <= '9';
+}
+
+/*
  * Returns size of @uch in bytes
  */
 static inline int u_char_size(uchar uch)
