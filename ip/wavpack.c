@@ -225,7 +225,7 @@ static int wavpack_open(struct input_plugin_data *ip_data)
 	ip_data->sf = sf_rate(WavpackGetSampleRate(priv->wpc))
 		| sf_channels(channels)
 		| sf_bits(8 * WavpackGetBytesPerSample(priv->wpc))
-		| sf_signed(1);
+		| sf_signed(WavpackGetBytesPerSample(priv->wpc) > 1);
 	channel_mask = WavpackGetChannelMask(priv->wpc);
 	channel_map_init_waveex(sf_get_channels(ip_data->sf), channel_mask, ip_data->channel_map);
 	return 0;
