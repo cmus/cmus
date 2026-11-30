@@ -111,6 +111,13 @@ static int cue_open(struct input_plugin_data *ip_data)
 	}
 
 	child_filename = _make_absolute_path(priv->cue_filename, t->file);
+	if (is_url(child_filename)) {
+		/* e.g. a cue sheet referencing itself */
+		d_print("refusing to open url from cue sheet: %s\n", child_filename);
+		free(child_filename);
+		rc = -IP_ERROR_FILE_FORMAT;
+		goto cue_read_failed;
+	}
 	priv->child = ip_new(child_filename);
 	free(child_filename);
 
@@ -133,8 +140,10 @@ static int cue_open(struct input_plugin_data *ip_data)
 		priv->end_offset = -1;
 
 	ip_data->fd = open(ip_get_filename(priv->child), O_RDONLY);
-	if (ip_data->fd == -1)
+	if (ip_data->fd == -1) {
+		rc = -IP_ERROR_ERRNO;
 		goto ip_open_failed;
+	}
 
 	ip_data->private = priv;
 	ip_data->sf = ip_get_sf(priv->child);
