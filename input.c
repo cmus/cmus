@@ -606,6 +606,7 @@ int ip_open(struct input_plugin *ip)
 	if (rc) {
 		d_print("opening `%s' failed: %d %s\n", ip->data.filename, rc,
 				rc == -1 ? strerror(errno) : "");
+		/* not open yet, plugin is responsible for cleaning up */
 		ip_reset(ip, 1);
 		return rc;
 	}
@@ -616,6 +617,8 @@ int ip_open(struct input_plugin *ip)
 	if (!bits || !channels || channels > CHANNELS_MAX || !rate) {
 		d_print("corrupt file: bits = %u, channels = %u, rate = %u\n",
 				bits, channels, rate);
+		ip->ops->close(&ip->data);
+		ip_reset(ip, 1);
 		return -IP_ERROR_FILE_FORMAT;
 	}
 
