@@ -156,11 +156,16 @@ size_t u_strlen_safe(const char *str)
 	return len;
 }
 
+static inline int u_is_control(uchar u)
+{
+	return u < 0x20 || (u >= 0x7f && u <= 0x9f);
+}
+
 int u_char_width(uchar u)
 {
 	int w;
 
-	if (unlikely(u < 0x20))
+	if (unlikely(u_is_control(u)))
 		goto control;
 
 	if (unlikely(!using_utf8))
@@ -354,7 +359,7 @@ void u_set_char(char *str, size_t *idx, uchar uch)
 {
 	int i = *idx;
 
-	if (unlikely(uch <= 0x0000001fU))
+	if (unlikely(u_is_control(uch)))
 		goto invalid;
 
 	if (uch <= 0x0000007fU) {
@@ -457,7 +462,7 @@ int u_print_size(uchar uch)
 {
 	/* control characters and invalid unicode are printed as <XX>
 	 * (must match u_set_char) */
-	if ((uch <= 0x0000001fU && uch != 0) || uch > 0x0010ffffU)
+	if ((u_is_control(uch) && uch != 0) || uch > 0x0010ffffU)
 		return 4;
 	return u_char_size(uch);
 }
