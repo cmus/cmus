@@ -257,7 +257,14 @@ static int vorbis_read(struct input_plugin_data *ip_data, char *buffer, int coun
 	default:
 		if (rc < 0) {
 			d_print("error: %d\n", rc);
-			rc = -IP_ERROR_FILE_FORMAT;
+			return -IP_ERROR_FILE_FORMAT;
+		}
+		/* links of a chained stream can have a different format */
+		vorbis_info *vi = ov_info(&priv->vf, current_section);
+		if (vi->channels != sf_get_channels(ip_data->sf) ||
+				vi->rate != sf_get_rate(ip_data->sf)) {
+			d_print("format changed in link %d\n", current_section);
+			return -IP_ERROR_FILE_FORMAT;
 		}
 		return rc;
 	}
