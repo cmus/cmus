@@ -548,16 +548,17 @@ static void get_pl_env_vars(void *data, char *buf, size_t size)
 	char *p = buf;
 	size_t r = size - 1;
 	for (char **x = pl_env_vars; *x; x++) {
-		if (x != pl_env_vars) {
-			if (!--r)
-				return; /* overflow */
-			*p++ = ',';
-		}
 		size_t l = strlen(*x);
-		if (!(r -= l))
-			return; /* overflow */
-		strcpy(p, *x);
+
+		if (l + (x != pl_env_vars) > r)
+			break;
+		if (x != pl_env_vars) {
+			*p++ = ',';
+			r--;
+		}
+		memcpy(p, *x, l);
 		p += l;
+		r -= l;
 	}
 	*p = '\0';
 }
