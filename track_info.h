@@ -24,6 +24,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+enum media_kind {
+	MEDIA_FILE = 0,
+	MEDIA_URL_FILE = 1,
+	MEDIA_LIVE_STREAM = 2
+};
+
 struct track_info {
 	uint64_t uid;
 	struct keyval *comments;
@@ -69,6 +75,7 @@ struct track_info {
 
 	int is_va_compilation : 1;
 	int bpm;
+	uint8_t media_kind;
 };
 
 typedef size_t sort_key_t;

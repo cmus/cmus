@@ -33,10 +33,13 @@
 #include "pl_env.h"
 #include "ui_curses.h"
 #include "speed.h"
+#include "ip.h"
+#include "stream/provider.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <errno.h>
 #include <string.h>
 #include <sys/time.h>
@@ -108,6 +111,7 @@ static pthread_cond_t producer_playing = CMUS_COND_INITIALIZER;
 static int producer_running = 1;
 static enum producer_status producer_status = PS_UNLOADED;
 static struct input_plugin *ip = NULL;
+static _Atomic int producer_abort = ATOMIC_VAR_INIT(0);
 
 static pthread_t consumer_thread;
 static pthread_mutex_t consumer_mutex = CMUS_MUTEX_INITIALIZER;
@@ -601,16 +605,18 @@ static void _prebuffer(void)
 	int limit_chunks;
 
 	BUG_ON(producer_status != PS_PLAYING);
-	if (ip_is_remote(ip)) {
+	if (ip_is_live_stream(ip)) {
 		limit_chunks = buffer_nr_chunks;
 	} else {
 		int limit_ms, limit_size;
 
-		limit_ms = 250;
+		limit_ms = ip_is_seekable_remote(ip) ? 1500 : 250;
 		limit_size = limit_ms * buffer_second_size() / 1000;
 		limit_chunks = limit_size / CHUNK_SIZE;
 		if (limit_chunks < 1)
 			limit_chunks = 1;
+		if (limit_chunks > buffer_nr_chunks)
+			limit_chunks = buffer_nr_chunks;
 	}
 	while (1) {
 		int nr_read, size, filled;
@@ -630,6 +636,8 @@ static void _prebuffer(void)
 		if (nr_read < 0) {
 			if (nr_read == -1 && errno == EAGAIN)
 				continue;
+			if (nr_read == -IP_ERROR_ABORTED)
+				break;
 			player_ip_error(nr_read, "reading file %s", ip_get_filename(ip));
 			/* ip_read sets eof */
 			nr_read = 0;
@@ -656,6 +664,36 @@ static void _producer_status_update(enum producer_status status)
 	pthread_cond_broadcast(&producer_playing);
 }
 
+static int _producer_open_ip(void)
+{
+	const char *fn = ip_get_filename(ip);
+	int rc;
+
+	if (!ip_has_resolved(ip) && stream_url_needs_resolve(fn)) {
+		struct stream_resolved res;
+		if (stream_resolve_sync(fn, false, &res, NULL) == 0) {
+			ip_set_resolved(ip, res.url, res.headers);
+			stream_resolved_clear(&res);
+		}
+	}
+
+	rc = ip_open(ip);
+	if (rc == -IP_ERROR_HTTP_STATUS && stream_url_needs_resolve(fn)) {
+		int code = ip_get_http_code(ip);
+		if (code == 403 || code == 401) {
+			struct stream_resolved res;
+			d_print("stream: HTTP %d on %s, re-resolving once\n", code, fn);
+			stream_resolve_cache_invalidate(fn);
+			if (stream_resolve_sync(fn, true, &res, NULL) == 0) {
+				ip_set_resolved(ip, res.url, res.headers);
+				stream_resolved_clear(&res);
+				rc = ip_open(ip);
+			}
+		}
+	}
+	return rc;
+}
+
 static void _producer_play(void)
 {
 	if (producer_status == PS_UNLOADED) {
@@ -665,13 +703,24 @@ static void _producer_play(void)
 			int rc;
 
 			ip = ip_new(ti->filename);
-			rc = ip_open(ip);
+			atomic_store_explicit(&producer_abort, 0, memory_order_relaxed);
+			ip_set_abort_flag(ip, &producer_abort);
+			rc = _producer_open_ip();
 			if (rc) {
-				player_ip_error(rc, "opening file `%s'", ti->filename);
+				if (rc != -IP_ERROR_ABORTED)
+					player_ip_error(rc, "opening file `%s'", ti->filename);
 				ip_delete(ip);
 				track_info_unref(ti);
 				file_changed(NULL);
 			} else {
+				if (ip_is_seekable_remote(ip)) {
+					int dur = ip_duration(ip);
+					if (dur > 0 && ti->duration <= 0)
+						ti->duration = dur;
+					ti->media_kind = MEDIA_URL_FILE;
+				} else if (ip_is_live_stream(ip)) {
+					ti->media_kind = MEDIA_LIVE_STREAM;
+				}
 				ip_setup(ip);
 				_producer_status_update(PS_PLAYING);
 				file_changed(ti);
@@ -684,17 +733,31 @@ static void _producer_play(void)
 	} else if (producer_status == PS_STOPPED) {
 		int rc;
 
-		rc = ip_open(ip);
+		atomic_store_explicit(&producer_abort, 0, memory_order_relaxed);
+		ip_set_abort_flag(ip, &producer_abort);
+		rc = _producer_open_ip();
 		if (rc) {
-			int var_len;
-			const char *fn = ip_get_filename(ip), *var;
-			if ((var = pl_env_var(fn, &var_len)))
-				player_ip_error(rc, "opening file `%s': missing env var `%.*s`", pl_env_var_remainder(fn, var_len), var_len, var);
-			else
-				player_ip_error(rc, "opening file `%s'", fn);
+			if (rc != -IP_ERROR_ABORTED) {
+				int var_len;
+				const char *fn = ip_get_filename(ip), *var;
+				if ((var = pl_env_var(fn, &var_len)))
+					player_ip_error(rc, "opening file `%s': missing env var `%.*s`", pl_env_var_remainder(fn, var_len), var_len, var);
+				else
+					player_ip_error(rc, "opening file `%s'", fn);
+			}
 			ip_delete(ip);
 			_producer_status_update(PS_UNLOADED);
 		} else {
+			if (player_info_priv.ti) {
+				if (ip_is_seekable_remote(ip)) {
+					int dur = ip_duration(ip);
+					if (dur > 0 && player_info_priv.ti->duration <= 0)
+						player_info_priv.ti->duration = dur;
+					player_info_priv.ti->media_kind = MEDIA_URL_FILE;
+				} else if (ip_is_live_stream(ip)) {
+					player_info_priv.ti->media_kind = MEDIA_LIVE_STREAM;
+				}
+			}
 			ip_setup(ip);
 			_producer_status_update(PS_PLAYING);
 		}
@@ -831,7 +894,7 @@ static void _consumer_handle_eof(void)
 {
 	struct track_info *ti;
 
-	if (ip_is_remote(ip)) {
+	if (ip_is_live_stream(ip)) {
 		_producer_stop();
 		_consumer_drain_and_stop();
 		player_error("lost connection");
@@ -1083,6 +1146,11 @@ static void *producer_loop(void *arg)
 			}
 			nr_read = ip_read(ip, wpos, size);
 			if (nr_read < 0) {
+				if (nr_read == -IP_ERROR_ABORTED) {
+					producer_unlock();
+					ms_sleep(20);
+					break;
+				}
 				if (nr_read != -1 || errno != EAGAIN) {
 					player_ip_error(nr_read, "reading file %s",
 							ip_get_filename(ip));
@@ -1170,6 +1238,7 @@ void player_exit(void)
 {
 	int rc;
 
+	atomic_store_explicit(&producer_abort, 1, memory_order_relaxed);
 	player_lock();
 	consumer_running = 0;
 	pthread_cond_broadcast(&consumer_playing);
@@ -1190,6 +1259,8 @@ void player_exit(void)
 
 void player_stop(void)
 {
+	stream_cancel_pending_play();
+	atomic_store_explicit(&producer_abort, 1, memory_order_relaxed);
 	player_lock();
 	_consumer_stop();
 	_producer_stop();
@@ -1202,7 +1273,7 @@ void player_play(void)
 	int prebuffer;
 
 	player_lock();
-	if (producer_status == PS_PLAYING && ip_is_remote(ip)) {
+	if (producer_status == PS_PLAYING && ip_is_live_stream(ip)) {
 		/* seeking not allowed */
 		player_unlock();
 		return;
@@ -1224,7 +1295,7 @@ void player_play(void)
 
 void player_pause(void)
 {
-	if (ip && ip_is_remote(ip) && consumer_status == CS_PLAYING) {
+	if (ip && ip_is_live_stream(ip) && consumer_status == CS_PLAYING) {
 		/* pausing not allowed */
 		player_stop();
 		return;
@@ -1259,6 +1330,13 @@ void player_pause_playback(void)
 
 void player_set_file(struct track_info *ti)
 {
+	if ((consumer_status == CS_PLAYING || consumer_status == CS_PAUSED) &&
+			ti && stream_url_needs_resolve(ti->filename)) {
+		stream_play_track(ti);
+		return;
+	}
+	stream_cancel_pending_play();
+	atomic_store_explicit(&producer_abort, 1, memory_order_relaxed);
 	player_lock();
 	_producer_set_file(ti);
 	if (producer_status == PS_UNLOADED) {
@@ -1283,14 +1361,19 @@ out:
 	player_unlock();
 }
 
-void player_play_file(struct track_info *ti)
+void player_play_file_resolved(struct track_info *ti, const char *resolved_url,
+		const struct keyval *headers)
 {
+	atomic_store_explicit(&producer_abort, 1, memory_order_relaxed);
 	player_lock();
 	_producer_set_file(ti);
 	if (producer_status == PS_UNLOADED) {
 		_consumer_stop();
 		goto out;
 	}
+
+	if (resolved_url)
+		ip_set_resolved(ip, resolved_url, headers);
 
 	/* PS_STOPPED */
 	_producer_play();
@@ -1315,6 +1398,11 @@ out:
 	if (producer_status == PS_PLAYING)
 		_prebuffer();
 	player_unlock();
+}
+
+void player_play_file(struct track_info *ti)
+{
+	stream_play_track(ti);
 }
 
 void player_file_changed(struct track_info *ti)

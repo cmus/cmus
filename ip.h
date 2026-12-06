@@ -23,12 +23,14 @@
 #include "sf.h"
 #include "channelmap.h"
 
+#include <stdatomic.h>
+
 #ifndef __GNUC__
 #include <fcntl.h>
 #include <unistd.h>
 #endif
 
-#define IP_ABI_VERSION 2
+#define IP_ABI_VERSION 3
 
 enum {
 	/* no error */
@@ -59,6 +61,8 @@ enum {
 	IP_ERROR_HTTP_REDIRECT_LIMIT,
 	/* plugin does not have this option */
 	IP_ERROR_NOT_OPTION,
+	/* operation aborted intentionally */
+	IP_ERROR_ABORTED,
 	/*  */
 	IP_ERROR_INTERNAL
 };
@@ -66,9 +70,14 @@ enum {
 struct input_plugin_data {
 	/* filled by ip-layer */
 	char *filename;
+	char *resolved_url;
+	struct keyval *http_headers;
+	_Atomic int *abort_flag;
 	int fd;
+	int http_status;
 
 	unsigned int remote : 1;
+	unsigned int seekable_remote : 1;
 	unsigned int metadata_changed : 1;
 
 	/* shoutcast */

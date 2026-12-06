@@ -62,6 +62,7 @@ enum {
 	BROWSER_VIEW,
 	FILTERS_VIEW,
 	HELP_VIEW,
+	SOURCE_VIEW,
 	NR_VIEWS
 };
 
@@ -202,6 +203,9 @@ extern char *track_win_alt_format;
 extern char *list_win_format;
 extern char *list_win_format_va;
 extern char *list_win_alt_format;
+
+/* format string for source view tracks */
+extern char *source_track_format;
 
 /* format string for currently playing track */
 extern char *current_format;

@@ -41,6 +41,7 @@ struct ffmpeg_private {
 	AVCodec const *codec;
 	SwrContext *swr;
 	int stream_index;
+	_Atomic int *abort_flag;
 
 	AVPacket *pkt;
 	AVFrame *frame;
@@ -56,6 +57,75 @@ struct ffmpeg_private {
 	unsigned long curr_size;
 	unsigned long curr_duration;
 };
+
+static int ffmpeg_interrupt_cb(void *opaque)
+{
+	_Atomic int *abort_flag = opaque;
+	if (abort_flag && atomic_load_explicit(abort_flag, memory_order_relaxed))
+		return 1;
+	return 0;
+}
+
+static char *ffmpeg_format_headers(const struct keyval *headers, char **user_agent)
+{
+	size_t total = 0;
+	char *buf, *p;
+	int i;
+
+	*user_agent = NULL;
+	if (!headers)
+		return NULL;
+
+	for (i = 0; headers[i].key; i++) {
+		if (!strcasecmp(headers[i].key, "User-Agent")) {
+			free(*user_agent);
+			*user_agent = xstrdup(headers[i].val);
+			continue;
+		}
+		total += strlen(headers[i].key) + 2 + strlen(headers[i].val) + 2;
+	}
+	if (total == 0)
+		return NULL;
+
+	buf = xmalloc(total + 1);
+	p = buf;
+	for (i = 0; headers[i].key; i++) {
+		if (!strcasecmp(headers[i].key, "User-Agent"))
+			continue;
+		p += sprintf(p, "%s: %s%c%c", headers[i].key, headers[i].val, 13, 10);
+	}
+	*p = '\0';
+	return buf;
+}
+
+static int ffmpeg_map_error(struct input_plugin_data *ip_data, int res, int fallback)
+{
+	if (ip_data && ip_data->abort_flag &&
+			atomic_load_explicit(ip_data->abort_flag, memory_order_relaxed))
+		return -IP_ERROR_ABORTED;
+#ifdef AVERROR_HTTP_FORBIDDEN
+	if (res == AVERROR_HTTP_FORBIDDEN) {
+		if (ip_data)
+			ip_data->http_status = 403;
+		return -IP_ERROR_HTTP_STATUS;
+	}
+#endif
+#ifdef AVERROR_HTTP_UNAUTHORIZED
+	if (res == AVERROR_HTTP_UNAUTHORIZED) {
+		if (ip_data)
+			ip_data->http_status = 401;
+		return -IP_ERROR_HTTP_STATUS;
+	}
+#endif
+#ifdef AVERROR_HTTP_NOT_FOUND
+	if (res == AVERROR_HTTP_NOT_FOUND) {
+		if (ip_data)
+			ip_data->http_status = 404;
+		return -IP_ERROR_HTTP_STATUS;
+	}
+#endif
+	return fallback;
+}
 
 static const char *ffmpeg_errmsg(int err)
 {
@@ -88,19 +158,49 @@ static int ffmpeg_open_input(struct input_plugin_data *ip_data,
 	AVCodecContext *cc = NULL;
 	AVCodecParameters *cp = NULL;
 	AVCodec const *codec = NULL;
+	AVDictionary *opts = NULL;
+	const char *target = ip_data->resolved_url ? ip_data->resolved_url : ip_data->filename;
 	int stream_index = -1;
 
 	int err;
-	int res = avformat_open_input(&ic, ip_data->filename, NULL, NULL);
+	ic = avformat_alloc_context();
+	if (!ic)
+		return -IP_ERROR_INTERNAL;
+
+	if (ip_data->abort_flag) {
+		ic->interrupt_callback.callback = ffmpeg_interrupt_cb;
+		ic->interrupt_callback.opaque = ip_data->abort_flag;
+	}
+
+	if (is_remote_url(target)) {
+		char *user_agent = NULL;
+		char *headers = ffmpeg_format_headers(ip_data->http_headers, &user_agent);
+
+		av_dict_set(&opts, "rw_timeout", "10000000", 0);
+		av_dict_set(&opts, "reconnect", "1", 0);
+		av_dict_set(&opts, "reconnect_streamed", "1", 0);
+		av_dict_set(&opts, "reconnect_delay_max", "5", 0);
+		if (user_agent) {
+			av_dict_set(&opts, "user_agent", user_agent, 0);
+			free(user_agent);
+		}
+		if (headers) {
+			av_dict_set(&opts, "headers", headers, 0);
+			free(headers);
+		}
+	}
+
+	int res = avformat_open_input(&ic, target, NULL, &opts);
+	av_dict_free(&opts);
 	if (res < 0) {
-		err = -IP_ERROR_FILE_FORMAT;
+		err = ffmpeg_map_error(ip_data, res, -IP_ERROR_FILE_FORMAT);
 		goto err;
 	}
 
 	res = avformat_find_stream_info(ic, NULL);
 	if (res < 0) {
 		d_print("unable to find stream info\n");
-		err = -IP_ERROR_FILE_FORMAT;
+		err = ffmpeg_map_error(ip_data, res, -IP_ERROR_FILE_FORMAT);
 		goto err;
 	}
 
@@ -121,7 +221,7 @@ static int ffmpeg_open_input(struct input_plugin_data *ip_data,
 	codec = avcodec_find_decoder(cp->codec_id);
 	if (!codec) {
 		d_print("codec (id: %d, name: %s) not found\n",
-				cc->codec_id, avcodec_get_name(cc->codec_id));
+				cp->codec_id, avcodec_get_name(cp->codec_id));
 		err = -IP_ERROR_UNSUPPORTED_FILE_TYPE;
 		goto err_silent;
 	}
@@ -136,10 +236,18 @@ static int ffmpeg_open_input(struct input_plugin_data *ip_data,
 		goto err;
 	}
 
+	if (ip_data->remote) {
+		ip_data->seekable_remote = (ic->pb &&
+				(ic->pb->seekable & AVIO_SEEKABLE_NORMAL) &&
+				ic->duration != AV_NOPTS_VALUE &&
+				ic->duration > 0);
+	}
+
 	priv->format_ctx = ic;
 	priv->codec_ctx = cc;
 	priv->codec = codec;
 	priv->stream_index = stream_index;
+	priv->abort_flag = ip_data->abort_flag;
 	return 0;
 err:
 	d_print("%s\n", ffmpeg_errmsg(res));
@@ -376,6 +484,9 @@ retry:
 err:
 	if (res == AVERROR_EOF)
 		return 0;
+	if (priv->abort_flag &&
+			atomic_load_explicit(priv->abort_flag, memory_order_relaxed))
+		return -IP_ERROR_ABORTED;
 	d_print("%s\n", ffmpeg_errmsg(res));
 	return -IP_ERROR_INTERNAL;
 }
@@ -483,6 +594,9 @@ static int ffmpeg_read_comments(struct input_plugin_data *ip_data,
 static int ffmpeg_duration(struct input_plugin_data *ip_data)
 {
 	struct ffmpeg_private *priv = ip_data->private;
+	if (priv->format_ctx->duration == AV_NOPTS_VALUE ||
+			priv->format_ctx->duration < 0)
+		return -1;
 	return priv->format_ctx->duration / AV_TIME_BASE;
 }
 
@@ -548,5 +662,6 @@ const char *const ip_extensions[] = {
 	NULL
 };
 const char *const ip_mime_types[] = { NULL };
+const char *const ip_url_schemes[] = { "http", "https", NULL };
 const struct input_plugin_opt ip_options[] = { { NULL } };
 const unsigned ip_abi_version = IP_ABI_VERSION;

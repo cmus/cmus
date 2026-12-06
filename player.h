@@ -21,6 +21,7 @@
 
 #include "locking.h"
 #include "track_info.h"
+#include "keyval.h"
 
 #include <pthread.h>
 
@@ -96,6 +97,10 @@ void player_set_file(struct track_info *ti);
 
 /* set current file and start playing */
 void player_play_file(struct track_info *ti);
+
+/* set current file with resolved stream URL/headers and start playing */
+void player_play_file_resolved(struct track_info *ti, const char *resolved_url,
+		const struct keyval *headers);
 
 /* update track info */
 void player_file_changed(struct track_info *ti);

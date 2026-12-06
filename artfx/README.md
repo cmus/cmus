@@ -4,6 +4,7 @@ Notes and design documents for the playback-speed-control fork of cmus.
 
 ## Plans
 
+- [`streaming-support-plan.md`](plans/streaming-support-plan.md) — implementation plan for modular streaming support (HTTPS/FFmpeg playback foundation, external provider protocol, unified `SOURCE_VIEW`, and reference `mp3quran` + `youtube` providers).
 - [`playback-speed-control-plan.md`](plans/playback-speed-control-plan.md) — original implementation plan for real-time, pitch-preserving playback speed control.
 - [`softvol-segfault-and-settings-persistence-fix-plan.md`](plans/softvol-segfault-and-settings-persistence-fix-plan.md) — early fix plan for the softvol/ReplayGain crash and the missing speed setting persistence. See the investigation below for the corrected root cause.
 
@@ -15,6 +16,7 @@ Notes and design documents for the playback-speed-control fork of cmus.
 
 ## Investigations
 
+- [streaming-support](investigations/streaming-support.md) — assess the feasiblity of support streaming from mp3quran.net and Youtube
 - [`speed-softvol-replaygain-conflict.md`](investigations/speed-softvol-replaygain-conflict.md) — analysis of the softvol/ReplayGain versus WSOLA counter conflict, including the corrected root cause and applied fix.
 - [`webm-speed-control-root-cause.md`](investigations/webm-speed-control-root-cause.md) — historical analysis of why speed control did not work for WebM audio.
 
