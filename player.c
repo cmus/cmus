@@ -32,10 +32,14 @@
 #include "lib.h"
 #include "pl_env.h"
 #include "ui_curses.h"
+#include "speed.h"
+#include "ip.h"
+#include "stream/provider.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <errno.h>
 #include <string.h>
 #include <sys/time.h>
@@ -96,6 +100,7 @@ double replaygain_preamp = 0.0;
 int soft_vol;
 int soft_vol_l;
 int soft_vol_r;
+double playback_speed = 1.0;
 
 static sample_format_t buffer_sf;
 static CHANNEL_MAP(buffer_channel_map);
@@ -106,6 +111,7 @@ static pthread_cond_t producer_playing = CMUS_COND_INITIALIZER;
 static int producer_running = 1;
 static enum producer_status producer_status = PS_UNLOADED;
 static struct input_plugin *ip = NULL;
+static _Atomic int producer_abort = ATOMIC_VAR_INIT(0);
 
 static pthread_t consumer_thread;
 static pthread_mutex_t consumer_mutex = CMUS_MUTEX_INITIALIZER;
@@ -113,6 +119,7 @@ static pthread_cond_t consumer_playing = CMUS_COND_INITIALIZER;
 static int consumer_running = 1;
 static enum consumer_status consumer_status = CS_STOPPED;
 static unsigned long consumer_pos = 0;
+static struct speed_stretcher *stretcher = NULL;
 
 /* for replay gain and soft vol
  * usually same as consumer_pos, sometimes more than consumer_pos
@@ -165,6 +172,10 @@ static void set_buffer_sf(void)
 		buffer_sf |= sf_host_endian();
 		channel_map_init_stereo(buffer_channel_map);
 	}
+
+	if (stretcher)
+		speed_stretcher_free(stretcher);
+	stretcher = speed_stretcher_new(sf_get_channels(buffer_sf), sf_get_rate(buffer_sf), sf_get_bits(buffer_sf));
 }
 
 #define SOFT_VOL_SCALE 65536
@@ -302,22 +313,9 @@ static void scale_samples_s24le(char *buf, unsigned int count, int l, int r)
 	}
 }
 
-static void scale_samples(char *buffer, unsigned int *countp)
+static void do_scale_samples(char *buffer, unsigned int count)
 {
-	unsigned int count = *countp;
 	int ch, bits, l, r;
-
-	BUG_ON(scale_pos < consumer_pos);
-
-	if (consumer_pos != scale_pos) {
-		unsigned int offs = scale_pos - consumer_pos;
-
-		if (offs >= count)
-			return;
-		buffer += offs;
-		count -= offs;
-	}
-	scale_pos += count;
 
 	if (replaygain_scale == 1.0 && soft_vol_l == 100 && soft_vol_r == 100)
 		return;
@@ -349,6 +347,25 @@ static void scale_samples(char *buffer, unsigned int *countp)
 		SCALE_SAMPLES(int32_t, buffer, count, l, r, sf_need_swap(buffer_sf));
 		break;
 	}
+}
+
+static void scale_samples(char *buffer, unsigned int *countp)
+{
+	unsigned int count = *countp;
+
+	BUG_ON(scale_pos < consumer_pos);
+
+	if (consumer_pos != scale_pos) {
+		unsigned int offs = scale_pos - consumer_pos;
+
+		if (offs >= count)
+			return;
+		buffer += offs;
+		count -= offs;
+	}
+	scale_pos += count;
+
+	do_scale_samples(buffer, count);
 }
 
 static void update_rg_scale(void)
@@ -588,16 +605,18 @@ static void _prebuffer(void)
 	int limit_chunks;
 
 	BUG_ON(producer_status != PS_PLAYING);
-	if (ip_is_remote(ip)) {
+	if (ip_is_live_stream(ip)) {
 		limit_chunks = buffer_nr_chunks;
 	} else {
 		int limit_ms, limit_size;
 
-		limit_ms = 250;
+		limit_ms = ip_is_seekable_remote(ip) ? 1500 : 250;
 		limit_size = limit_ms * buffer_second_size() / 1000;
 		limit_chunks = limit_size / CHUNK_SIZE;
 		if (limit_chunks < 1)
 			limit_chunks = 1;
+		if (limit_chunks > buffer_nr_chunks)
+			limit_chunks = buffer_nr_chunks;
 	}
 	while (1) {
 		int nr_read, size, filled;
@@ -617,6 +636,8 @@ static void _prebuffer(void)
 		if (nr_read < 0) {
 			if (nr_read == -1 && errno == EAGAIN)
 				continue;
+			if (nr_read == -IP_ERROR_ABORTED)
+				break;
 			player_ip_error(nr_read, "reading file %s", ip_get_filename(ip));
 			/* ip_read sets eof */
 			nr_read = 0;
@@ -643,6 +664,36 @@ static void _producer_status_update(enum producer_status status)
 	pthread_cond_broadcast(&producer_playing);
 }
 
+static int _producer_open_ip(void)
+{
+	const char *fn = ip_get_filename(ip);
+	int rc;
+
+	if (!ip_has_resolved(ip) && stream_url_needs_resolve(fn)) {
+		struct stream_resolved res;
+		if (stream_resolve_sync(fn, false, &res, NULL) == 0) {
+			ip_set_resolved(ip, res.url, res.headers);
+			stream_resolved_clear(&res);
+		}
+	}
+
+	rc = ip_open(ip);
+	if (rc == -IP_ERROR_HTTP_STATUS && stream_url_needs_resolve(fn)) {
+		int code = ip_get_http_code(ip);
+		if (code == 403 || code == 401) {
+			struct stream_resolved res;
+			d_print("stream: HTTP %d on %s, re-resolving once\n", code, fn);
+			stream_resolve_cache_invalidate(fn);
+			if (stream_resolve_sync(fn, true, &res, NULL) == 0) {
+				ip_set_resolved(ip, res.url, res.headers);
+				stream_resolved_clear(&res);
+				rc = ip_open(ip);
+			}
+		}
+	}
+	return rc;
+}
+
 static void _producer_play(void)
 {
 	if (producer_status == PS_UNLOADED) {
@@ -652,13 +703,24 @@ static void _producer_play(void)
 			int rc;
 
 			ip = ip_new(ti->filename);
-			rc = ip_open(ip);
+			atomic_store_explicit(&producer_abort, 0, memory_order_relaxed);
+			ip_set_abort_flag(ip, &producer_abort);
+			rc = _producer_open_ip();
 			if (rc) {
-				player_ip_error(rc, "opening file `%s'", ti->filename);
+				if (rc != -IP_ERROR_ABORTED)
+					player_ip_error(rc, "opening file `%s'", ti->filename);
 				ip_delete(ip);
 				track_info_unref(ti);
 				file_changed(NULL);
 			} else {
+				if (ip_is_seekable_remote(ip)) {
+					int dur = ip_duration(ip);
+					if (dur > 0 && ti->duration <= 0)
+						ti->duration = dur;
+					ti->media_kind = MEDIA_URL_FILE;
+				} else if (ip_is_live_stream(ip)) {
+					ti->media_kind = MEDIA_LIVE_STREAM;
+				}
 				ip_setup(ip);
 				_producer_status_update(PS_PLAYING);
 				file_changed(ti);
@@ -671,17 +733,31 @@ static void _producer_play(void)
 	} else if (producer_status == PS_STOPPED) {
 		int rc;
 
-		rc = ip_open(ip);
+		atomic_store_explicit(&producer_abort, 0, memory_order_relaxed);
+		ip_set_abort_flag(ip, &producer_abort);
+		rc = _producer_open_ip();
 		if (rc) {
-			int var_len;
-			const char *fn = ip_get_filename(ip), *var;
-			if ((var = pl_env_var(fn, &var_len)))
-				player_ip_error(rc, "opening file `%s': missing env var `%.*s`", pl_env_var_remainder(fn, var_len), var_len, var);
-			else
-				player_ip_error(rc, "opening file `%s'", fn);
+			if (rc != -IP_ERROR_ABORTED) {
+				int var_len;
+				const char *fn = ip_get_filename(ip), *var;
+				if ((var = pl_env_var(fn, &var_len)))
+					player_ip_error(rc, "opening file `%s': missing env var `%.*s`", pl_env_var_remainder(fn, var_len), var_len, var);
+				else
+					player_ip_error(rc, "opening file `%s'", fn);
+			}
 			ip_delete(ip);
 			_producer_status_update(PS_UNLOADED);
 		} else {
+			if (player_info_priv.ti) {
+				if (ip_is_seekable_remote(ip)) {
+					int dur = ip_duration(ip);
+					if (dur > 0 && player_info_priv.ti->duration <= 0)
+						player_info_priv.ti->duration = dur;
+					player_info_priv.ti->media_kind = MEDIA_URL_FILE;
+				} else if (ip_is_live_stream(ip)) {
+					player_info_priv.ti->media_kind = MEDIA_LIVE_STREAM;
+				}
+			}
 			ip_setup(ip);
 			_producer_status_update(PS_PLAYING);
 		}
@@ -818,7 +894,7 @@ static void _consumer_handle_eof(void)
 {
 	struct track_info *ti;
 
-	if (ip_is_remote(ip)) {
+	if (ip_is_live_stream(ip)) {
 		_producer_stop();
 		_consumer_drain_and_stop();
 		player_error("lost connection");
@@ -941,24 +1017,96 @@ static void *consumer_loop(void *arg)
 			}
 			if (size > space)
 				size = space;
-			if (soft_vol || replaygain)
-				scale_samples(rpos, (unsigned int *)&size);
-			rc = op_write(rpos, size);
-			if (rc < 0) {
-				d_print("op_write returned %d %s\n", rc,
-						rc == -1 ? strerror(errno) : "");
 
-				/* try to reopen */
-				op_close();
-				_consumer_status_update(CS_STOPPED);
-				_consumer_play();
+			if (playback_speed > 0.99 && playback_speed < 1.01) {
+				if (soft_vol || replaygain)
+					scale_samples(rpos, (unsigned int *)&size);
+				rc = op_write(rpos, size);
+				if (rc < 0) {
+					d_print("op_write returned %d %s\n", rc,
+							rc == -1 ? strerror(errno) : "");
 
-				consumer_unlock();
-				break;
+					/* try to reopen */
+					op_close();
+					_consumer_status_update(CS_STOPPED);
+					_consumer_play();
+
+					consumer_unlock();
+					break;
+				}
+				buffer_consume(rc);
+				consumer_pos += rc;
+				space -= rc;
+			} else if (stretcher && (sf_get_bits(buffer_sf) == 16 || sf_get_bits(buffer_sf) == 32)) {
+				int consumed = 0;
+				int produced = 0;
+				int frame_size = sf_get_frame_size(buffer_sf);
+				int max_produce = space / frame_size;
+				static char stretched_buf[256 * 1024]; 
+				int max_frames = sizeof(stretched_buf) / frame_size;
+				
+				if (max_produce > max_frames)
+					max_produce = max_frames;
+
+				produced = speed_stretcher_process(stretcher, playback_speed,
+					rpos, size / frame_size,
+					stretched_buf, max_produce, &consumed);
+
+				if (produced > 0) {
+					unsigned int produced_bytes = produced * frame_size;
+					if (soft_vol || replaygain)
+						do_scale_samples(stretched_buf, produced_bytes);
+					rc = op_write(stretched_buf, produced_bytes);
+					if (rc < 0) {
+						d_print("op_write returned %d %s\n", rc,
+								rc == -1 ? strerror(errno) : "");
+
+						/* try to reopen */
+						op_close();
+						_consumer_status_update(CS_STOPPED);
+						_consumer_play();
+
+						consumer_unlock();
+						break;
+					}
+					/* we assume op_write wrote all bytes since it's ncurses based and usually blocks or handles it */
+					buffer_consume(consumed * frame_size);
+					consumer_pos += consumed * frame_size;
+					space -= rc;
+				} else {
+					if (consumed == 0) {
+						/* Stretcher needs more data */
+						producer_unlock();
+						_consumer_position_update(0, 0.0);
+						consumer_unlock();
+						ms_sleep(10);
+						break;
+					}
+					buffer_consume(consumed * frame_size);
+					consumer_pos += consumed * frame_size;
+				}
+			} else {
+				/* Fallback for unsupported formats or no stretcher */
+				if (soft_vol || replaygain)
+					scale_samples(rpos, (unsigned int *)&size);
+				
+				rc = op_write(rpos, size);
+				if (rc < 0) {
+					d_print("op_write returned %d %s\n", rc,
+							rc == -1 ? strerror(errno) : "");
+
+					/* try to reopen */
+					op_close();
+					_consumer_status_update(CS_STOPPED);
+					_consumer_play();
+
+					consumer_unlock();
+					break;
+				}
+				buffer_consume(rc);
+				consumer_pos += rc;
+				space -= rc;
 			}
-			buffer_consume(rc);
-			consumer_pos += rc;
-			space -= rc;
 		}
 	}
 	_consumer_stop();
@@ -998,6 +1146,11 @@ static void *producer_loop(void *arg)
 			}
 			nr_read = ip_read(ip, wpos, size);
 			if (nr_read < 0) {
+				if (nr_read == -IP_ERROR_ABORTED) {
+					producer_unlock();
+					ms_sleep(20);
+					break;
+				}
 				if (nr_read != -1 || errno != EAGAIN) {
 					player_ip_error(nr_read, "reading file %s",
 							ip_get_filename(ip));
@@ -1085,6 +1238,7 @@ void player_exit(void)
 {
 	int rc;
 
+	atomic_store_explicit(&producer_abort, 1, memory_order_relaxed);
 	player_lock();
 	consumer_running = 0;
 	pthread_cond_broadcast(&consumer_playing);
@@ -1097,10 +1251,16 @@ void player_exit(void)
 	rc = pthread_join(producer_thread, NULL);
 	BUG_ON(rc);
 	buffer_free();
+	if (stretcher) {
+		speed_stretcher_free(stretcher);
+		stretcher = NULL;
+	}
 }
 
 void player_stop(void)
 {
+	stream_cancel_pending_play();
+	atomic_store_explicit(&producer_abort, 1, memory_order_relaxed);
 	player_lock();
 	_consumer_stop();
 	_producer_stop();
@@ -1113,7 +1273,7 @@ void player_play(void)
 	int prebuffer;
 
 	player_lock();
-	if (producer_status == PS_PLAYING && ip_is_remote(ip)) {
+	if (producer_status == PS_PLAYING && ip_is_live_stream(ip)) {
 		/* seeking not allowed */
 		player_unlock();
 		return;
@@ -1135,7 +1295,7 @@ void player_play(void)
 
 void player_pause(void)
 {
-	if (ip && ip_is_remote(ip) && consumer_status == CS_PLAYING) {
+	if (ip && ip_is_live_stream(ip) && consumer_status == CS_PLAYING) {
 		/* pausing not allowed */
 		player_stop();
 		return;
@@ -1170,6 +1330,13 @@ void player_pause_playback(void)
 
 void player_set_file(struct track_info *ti)
 {
+	if ((consumer_status == CS_PLAYING || consumer_status == CS_PAUSED) &&
+			ti && stream_url_needs_resolve(ti->filename)) {
+		stream_play_track(ti);
+		return;
+	}
+	stream_cancel_pending_play();
+	atomic_store_explicit(&producer_abort, 1, memory_order_relaxed);
 	player_lock();
 	_producer_set_file(ti);
 	if (producer_status == PS_UNLOADED) {
@@ -1194,14 +1361,19 @@ out:
 	player_unlock();
 }
 
-void player_play_file(struct track_info *ti)
+void player_play_file_resolved(struct track_info *ti, const char *resolved_url,
+		const struct keyval *headers)
 {
+	atomic_store_explicit(&producer_abort, 1, memory_order_relaxed);
 	player_lock();
 	_producer_set_file(ti);
 	if (producer_status == PS_UNLOADED) {
 		_consumer_stop();
 		goto out;
 	}
+
+	if (resolved_url)
+		ip_set_resolved(ip, resolved_url, headers);
 
 	/* PS_STOPPED */
 	_producer_play();
@@ -1226,6 +1398,11 @@ out:
 	if (producer_status == PS_PLAYING)
 		_prebuffer();
 	player_unlock();
+}
+
+void player_play_file(struct track_info *ti)
+{
+	stream_play_track(ti);
 }
 
 void player_file_changed(struct track_info *ti)
@@ -1314,6 +1491,20 @@ void player_seek(double offset, int relative, int start_playing)
 			d_print("error: ip_seek returned %d\n", rc);
 		}
 	}
+	player_unlock();
+}
+
+void player_set_speed(double speed)
+{
+	player_lock();
+	if (speed < 0.25)
+		speed = 0.25;
+	if (speed > 2.0)
+		speed = 2.0;
+	playback_speed = speed;
+	player_info_priv_lock();
+	player_info_priv.status_changed = 1;
+	player_info_priv_unlock();
 	player_unlock();
 }
 

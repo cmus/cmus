@@ -52,6 +52,8 @@
 #include "mpris.h"
 #include "locking.h"
 #include "pl_env.h"
+#include "stream/provider.h"
+#include "source_view.h"
 #ifdef HAVE_CONFIG
 #include "config/curses.h"
 #include "config/iconv.h"
@@ -298,6 +300,7 @@ enum {
 	TF_SUBTITLE,
 	TF_MEDIA,
 	TF_VA,
+	TF_STREAM,
 	TF_STATUS,
 	TF_POSITION,
 	TF_POSITION_SEC,
@@ -311,6 +314,7 @@ enum {
 	TF_FOLLOW,
 	TF_SHUFFLE,
 	TF_PLAYLISTMODE,
+	TF_SPEED,
 	TF_BPM,
 	TF_PANEL,
 
@@ -358,6 +362,7 @@ static struct format_option track_fopts[NR_TFS + 1] = {
 	DEF_FO_STR('\0', "subtitle", 0),
 	DEF_FO_STR('\0', "media", 0),
 	DEF_FO_INT('\0', "va", 0),
+	DEF_FO_INT('\0', "stream", 0),
 	DEF_FO_STR('\0', "status", 0),
 	DEF_FO_TIME('\0', "position", 0),
 	DEF_FO_INT('\0', "position_sec", 1),
@@ -371,6 +376,7 @@ static struct format_option track_fopts[NR_TFS + 1] = {
 	DEF_FO_STR('\0', "follow", 0),
 	DEF_FO_STR('\0', "shuffle", 0),
 	DEF_FO_STR('\0', "playlist_mode", 0),
+	DEF_FO_STR('\0', "speed", 0),
 	DEF_FO_INT('\0', "bpm", 0),
 	DEF_FO_INT('\0', "panel", 0),
 	DEF_FO_END
@@ -574,7 +580,8 @@ static void fill_track_fopts_track_info(struct track_info *info)
 	fopt_set_str(&track_fopts[TF_SUBTITLE], keyvals_get_val(info->comments, "subtitle"));
 	fopt_set_str(&track_fopts[TF_MEDIA], info->media);
 	fopt_set_int(&track_fopts[TF_VA], 0, !track_is_compilation(info->comments));
-	if (is_http_url(info->filename)) {
+	fopt_set_int(&track_fopts[TF_STREAM], 1, info->media_kind != MEDIA_LIVE_STREAM);
+	if (is_remote_url(info->filename)) {
 		fopt_set_str(&track_fopts[TF_FILE], filename);
 	} else {
 		fopt_set_str(&track_fopts[TF_FILE], path_basename(filename));
@@ -652,6 +659,14 @@ const struct format_option *get_global_fopts(void)
 	fopt_set_str(&track_fopts[TF_REPEAT], repeat_strs[repeat]);
 	fopt_set_str(&track_fopts[TF_SHUFFLE], shuffle_strs[shuffle]);
 	fopt_set_str(&track_fopts[TF_PLAYLISTMODE], aaa_mode_names[aaa_mode]);
+
+	if (playback_speed != 1.0) {
+		static char buf_speed[16];
+		snprintf(buf_speed, sizeof(buf_speed), "%.2f", playback_speed);
+		fopt_set_str(&track_fopts[TF_SPEED], buf_speed);
+	} else {
+		fopt_set_str(&track_fopts[TF_SPEED], NULL);
+	}
 
 	if (player_info.ti)
 		duration = player_info.ti->duration;
@@ -850,6 +865,56 @@ static void print_browser(struct window *win, int row, struct iter *iter)
 	}
 
 	sprint(row + 1, 0, e->name, win_w);
+}
+
+static void print_source(struct window *win, int row, struct iter *iter)
+{
+	struct source_node *n = iter_to_source_node(iter);
+	struct iter sel;
+	int selected;
+	int current = 0;
+
+	window_get_sel(win, &sel);
+	selected = iters_equal(iter, &sel);
+
+	if (n->kind == SOURCE_TRACK && player_info.ti && n->id &&
+			strcmp(player_info.ti->filename, n->id) == 0)
+		current = 1;
+
+	if (selected) {
+		bkgdset(pairs[(1 << 2) | (1 << 1) | current]);
+		cursor_x = 0;
+		cursor_y = 1 + row;
+	} else if (n->kind == SOURCE_DIR || n->kind == SOURCE_MORE) {
+		bkgdset(pairs[CURSED_DIR]);
+	} else {
+		bkgdset(pairs[(1 << 2) | current]);
+	}
+
+	if (n->kind == SOURCE_DIR) {
+		char *dir_title = xstrjoin(n->title ? n->title : "", "/");
+		fopt_set_str(&track_fopts[TF_TITLE], dir_title);
+		fopt_set_str(&track_fopts[TF_SUBTITLE], n->subtitle);
+		format_print(&print_buffer, win_w, " %t%= %{subtitle} ", track_fopts);
+		free(dir_title);
+		dump_print_buffer(row + 1, 0);
+	} else if (n->kind == SOURCE_MORE) {
+		char buf[256];
+		snprintf(buf, sizeof(buf), " [ %s ]",
+				n->title ? n->title : "Load more...");
+		sprint(row + 1, 0, buf, win_w);
+	} else {
+		fopt_set_str(&track_fopts[TF_ARTIST], n->artist);
+		fopt_set_str(&track_fopts[TF_ALBUM], n->album);
+		fopt_set_str(&track_fopts[TF_TITLE], n->title);
+		fopt_set_time(&track_fopts[TF_DURATION], n->duration, n->duration < 0);
+		fopt_set_int(&track_fopts[TF_DURATION_SEC], n->duration, n->duration < 0);
+		fopt_set_int(&track_fopts[TF_STREAM], 1, n->media_kind != MEDIA_LIVE_STREAM);
+		fopt_set_str(&track_fopts[TF_FILE], n->id);
+		fopt_set_str(&track_fopts[TF_PATHFILE], n->id);
+		format_print(&print_buffer, win_w, source_track_format, track_fopts);
+		dump_print_buffer(row + 1, 0);
+	}
 }
 
 static void print_filter(struct window *win, int row, struct iter *iter)
@@ -1164,6 +1229,14 @@ static void update_help_window(void)
 	update_window(help_win, 0, 0, win_w, "Settings", print_help);
 }
 
+static void update_source_window(void)
+{
+	char title[1024];
+
+	source_view_format_title(title, sizeof(title));
+	update_window(source_win, 0, 0, win_w, title, print_source);
+}
+
 static void update_pl_view(int full)
 {
 	current_track = pl_get_playing_track();
@@ -1205,6 +1278,9 @@ static void do_update_view(int full)
 		break;
 	case HELP_VIEW:
 		update_help_window();
+		break;
+	case SOURCE_VIEW:
+		update_source_window();
 		break;
 	}
 }
@@ -1379,7 +1455,7 @@ static void do_update_titleline(void)
 
 		use_alt_format = !track_info_has_tag(player_info.ti);
 
-		if (is_http_url(player_info.ti->filename)) {
+		if (player_info.ti->media_kind == MEDIA_LIVE_STREAM) {
 			const char *title = get_stream_title();
 
 			if (title != NULL) {
@@ -1648,6 +1724,9 @@ void search_not_found(void)
 		case HELP_VIEW:
 			what = "Binding/command/option";
 			break;
+		case SOURCE_VIEW:
+			what = "Source item";
+			break;
 		}
 	} else {
 		switch (cur_view) {
@@ -1665,6 +1744,9 @@ void search_not_found(void)
 			break;
 		case HELP_VIEW:
 			what = "Binding/command/option";
+			break;
+		case SOURCE_VIEW:
+			what = "Source item";
 			break;
 		}
 	}
@@ -1710,6 +1792,9 @@ void set_view(int view)
 	case HELP_VIEW:
 		searchable = help_searchable;
 		update_help_window();
+		break;
+	case SOURCE_VIEW:
+		searchable = source_searchable;
 		break;
 	}
 
@@ -1790,7 +1875,7 @@ static int fill_status_program_track_info_args(char **argv, int i, struct player
 	/* returns first free argument index */
 
 	const char *stream_title = NULL;
-	if (player_info.status == PLAYER_STATUS_PLAYING && is_http_url(ti->filename))
+	if (player_info.status == PLAYER_STATUS_PLAYING && ti->media_kind == MEDIA_LIVE_STREAM)
 		stream_title = get_stream_title();
 
 	static const char *keys[] = {
@@ -1799,7 +1884,7 @@ static int fill_status_program_track_info_args(char **argv, int i, struct player
 	};
 	int j;
 
-	if (is_http_url(ti->filename)) {
+	if (is_remote_url(ti->filename)) {
 		argv[i++] = xstrdup("url");
 	} else {
 		argv[i++] = xstrdup("file");
@@ -1953,6 +2038,7 @@ static void update_window_size(void)
 		window_set_nr_rows(filters_win, h - 1);
 		window_set_nr_rows(help_win, h - 1);
 		window_set_nr_rows(browser_win, h - 1);
+		window_set_nr_rows(source_win, h - 1);
 	}
 	clearok(curscr, TRUE);
 	refresh();
@@ -2023,6 +2109,9 @@ static void update(void)
 		break;
 	case HELP_VIEW:
 		needs_view_update += help_win->changed;
+		break;
+	case SOURCE_VIEW:
+		needs_view_update += source_win->changed || player_info.file_changed;
 		break;
 	}
 
@@ -2272,6 +2361,8 @@ static void main_loop(void)
 		FD_ZERO(&set);
 		SELECT_ADD_FD(0);
 		SELECT_ADD_FD(job_fd);
+		if (stream_fd != -1)
+			SELECT_ADD_FD(stream_fd);
 		SELECT_ADD_FD(cmus_next_track_request_fd);
 		SELECT_ADD_FD(server_socket);
 		if (mpris_fd != -1)
@@ -2358,6 +2449,9 @@ static void main_loop(void)
 
 		if (FD_ISSET(job_fd, &set))
 			job_handle();
+
+		if (stream_fd != -1 && FD_ISSET(stream_fd, &set))
+			stream_handle_events();
 
 		if (FD_ISSET(cmus_next_track_request_fd, &set))
 			cmus_provide_next_track();
@@ -2480,6 +2574,8 @@ static void init_all(void)
 
 	/* almost everything must be initialized now */
 	options_load();
+	stream_init();
+	source_view_init();
 	pl_init_options();
 	if (mpris)
 		mpris_init();
@@ -2545,6 +2641,8 @@ static void exit_all(void)
 
 	pl_exit();
 	player_exit();
+	source_view_exit();
+	stream_exit();
 	op_exit_plugins();
 	commands_exit();
 	search_mode_exit();

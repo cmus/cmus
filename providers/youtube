@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""cmus Protocol v1 streaming provider for YouTube via yt-dlp (Python 3 stdlib only)."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import urllib.parse
+
+SEARCH_LIMIT = 20
+DEFAULT_FORMAT = "bestaudio[protocol^=http]/bestaudio/best"
+
+
+def clean(val) -> str:
+    if val is None:
+        return ""
+    return str(val).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+
+
+def emit(*cols) -> None:
+    print("\t".join(clean(c) for c in cols))
+
+
+def find_ytdlp() -> str:
+    env_bin = os.environ.get("CMUS_YTDLP")
+    if env_bin:
+        return env_bin
+    path = shutil.which("yt-dlp")
+    if not path:
+        sys.exit("yt-dlp not found in PATH (install yt-dlp or set CMUS_YTDLP)")
+    return path
+
+
+def run_ytdlp(args: list) -> dict:
+    ytdlp = find_ytdlp()
+    proc = subprocess.run(
+        [ytdlp, *args],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if proc.returncode != 0:
+        err_lines = [ln.strip() for ln in proc.stderr.splitlines() if ln.strip()]
+        msg = err_lines[-1] if err_lines else f"yt-dlp exited with status {proc.returncode}"
+        sys.exit(msg)
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        sys.exit(f"failed to parse yt-dlp JSON: {exc}")
+
+
+def cmd_info() -> None:
+    emit("protocol", 1)
+    emit("name", "youtube")
+    emit("title", "YouTube")
+    emit("capabilities", "search,resolve")
+    emit("match", "https://www.youtube.com/")
+    emit("match", "https://youtu.be/")
+    emit("match", "https://music.youtube.com/")
+    emit("match", "https://m.youtube.com/")
+
+
+def cmd_search(query: str) -> None:
+    q = query.strip()
+    if not q:
+        return
+    data = run_ytdlp([
+        "--no-warnings",
+        "--flat-playlist",
+        "--playlist-end", str(SEARCH_LIMIT),
+        "-J",
+        f"ytsearch{SEARCH_LIMIT}:{q}",
+    ])
+    for entry in data.get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        vid = entry.get("id")
+        url = entry.get("url") or entry.get("webpage_url")
+        if url and not str(url).startswith("http"):
+            url = f"https://www.youtube.com/watch?v={url}"
+        elif not url and vid:
+            url = f"https://www.youtube.com/watch?v={vid}"
+        if not url:
+            continue
+
+        title = entry.get("title") or url
+        artist = entry.get("channel") or entry.get("uploader") or "YouTube"
+        dur_raw = entry.get("duration")
+        duration = int(dur_raw) if isinstance(dur_raw, (int, float)) and dur_raw >= 0 else -1
+        is_live = entry.get("live_status") == "is_live" or bool(entry.get("is_live"))
+        kind = "live" if is_live else "file"
+        emit("track", url, title, artist, "YouTube", duration, kind)
+
+
+def extract_expire(url: str) -> int:
+    try:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        vals = qs.get("expire")
+        if vals and vals[0].isdigit():
+            return int(vals[0])
+    except Exception:
+        pass
+    return 0
+
+
+def cmd_resolve(page_url: str) -> None:
+    if not page_url:
+        sys.exit("resolve requires a URL")
+    fmt = os.environ.get("CMUS_YTDLP_FORMAT", DEFAULT_FORMAT)
+    data = run_ytdlp([
+        "--no-playlist",
+        "--no-warnings",
+        "-f", fmt,
+        "-J",
+        page_url,
+    ])
+
+    direct_url = data.get("url")
+    headers = data.get("http_headers") or {}
+
+    if not direct_url:
+        req_fmts = data.get("requested_formats") or []
+        # Prefer audio-only stream if requested_formats has video+audio
+        chosen = None
+        for rf in req_fmts:
+            if rf.get("acodec") not in (None, "none") and rf.get("vcodec") in (None, "none"):
+                chosen = rf
+                break
+        if not chosen and req_fmts:
+            chosen = req_fmts[-1]
+        if chosen:
+            direct_url = chosen.get("url")
+            headers = chosen.get("http_headers") or headers
+
+    if not direct_url:
+        sys.exit("yt-dlp returned no playable stream URL")
+
+    is_live = bool(data.get("is_live")) or data.get("live_status") == "is_live"
+    dur_raw = data.get("duration")
+    duration = int(dur_raw) if isinstance(dur_raw, (int, float)) and dur_raw >= 0 else -1
+    expire = extract_expire(direct_url)
+
+    emit("url", direct_url)
+    if isinstance(headers, dict):
+        for k, v in headers.items():
+            if k and v is not None:
+                emit("header", f"{clean(k)}: {clean(v)}")
+    if expire > 0:
+        emit("expires", expire)
+    emit("kind", "live" if is_live else "file")
+    if data.get("title"):
+        emit("title", data.get("title"))
+    artist = data.get("channel") or data.get("uploader")
+    if artist:
+        emit("artist", artist)
+    emit("album", "YouTube")
+    if duration >= 0:
+        emit("duration", duration)
+
+
+def main() -> None:
+    if len(sys.argv) < 2:
+        sys.exit("usage: youtube <info|search|resolve> [args...]")
+    cmd = sys.argv[1]
+    if cmd == "info":
+        cmd_info()
+    elif cmd == "search":
+        cmd_search(sys.argv[2] if len(sys.argv) > 2 else "")
+    elif cmd == "resolve":
+        cmd_resolve(sys.argv[2] if len(sys.argv) > 2 else "")
+    else:
+        sys.exit(f"unsupported command: {cmd}")
+
+
+if __name__ == "__main__":
+    main()

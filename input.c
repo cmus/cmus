@@ -89,6 +89,7 @@ struct ip {
 	int priority;
 	const char * const *extensions;
 	const char * const *mime_types;
+	const char * const *url_schemes;
 	const struct input_plugin_ops *ops;
 	const struct input_plugin_opt *options;
 };
@@ -178,6 +179,38 @@ get_ops_by_mime_type(const char *mime_type)
 	return rv;
 }
 
+static const struct input_plugin_ops *
+get_ops_by_url_scheme_locked(const char *scheme)
+{
+	struct ip *ip;
+
+	list_for_each_entry(ip, &ip_head, node) {
+		const char * const *schemes = ip->url_schemes;
+		int i;
+
+		if (ip->priority <= 0)
+			break;
+		if (!schemes)
+			continue;
+
+		for (i = 0; schemes[i]; i++) {
+			if (strcasecmp(scheme, schemes[i]) == 0)
+				return ip->ops;
+		}
+	}
+	return NULL;
+}
+
+static const struct input_plugin_ops *
+get_ops_by_url_scheme(const char *scheme)
+{
+	ip_rdlock();
+	const struct input_plugin_ops *rv =
+		get_ops_by_url_scheme_locked(scheme);
+	ip_unlock();
+	return rv;
+}
+
 static void keyvals_add_basic_auth(struct growing_keyvals *c,
 				   const char *user,
 				   const char *pass,
@@ -197,7 +230,8 @@ static void keyvals_add_basic_auth(struct growing_keyvals *c,
 	}
 }
 
-static int do_http_get(struct http_get *hg, const char *uri, int redirections)
+static int do_http_get(struct http_get *hg, const char *uri, int redirections,
+		char **https_redirect)
 {
 	GROWING_KEYVALS(h);
 	int i, rc;
@@ -206,6 +240,8 @@ static int do_http_get(struct http_get *hg, const char *uri, int redirections)
 
 	d_print("%s\n", uri);
 
+	if (https_redirect)
+		*https_redirect = NULL;
 	hg->headers = NULL;
 	hg->reason = NULL;
 	hg->proxy = NULL;
@@ -261,8 +297,14 @@ static int do_http_get(struct http_get *hg, const char *uri, int redirections)
 		redirloc = xstrdup(val);
 		http_get_free(hg);
 		close(hg->fd);
+		hg->fd = -1;
 
-		rc = do_http_get(hg, redirloc, redirections);
+		if (is_https_url(redirloc) && https_redirect) {
+			*https_redirect = redirloc;
+			return 0;
+		}
+
+		rc = do_http_get(hg, redirloc, redirections, https_redirect);
 
 		free(redirloc);
 		return rc;
@@ -338,9 +380,21 @@ static int handle_line(void *data, const char *uri)
 {
 	struct read_playlist_data *rpd = data;
 	struct http_get hg;
+	char *https_redirect = NULL;
 
 	rpd->count++;
-	rpd->rc = do_http_get(&hg, uri, 0);
+	if (is_https_url(uri)) {
+		rpd->ip->ops = get_ops_by_url_scheme("https");
+		if (!rpd->ip->ops) {
+			rpd->rc = -IP_ERROR_UNSUPPORTED_FILE_TYPE;
+			return 0;
+		}
+		free(rpd->ip->data.resolved_url);
+		rpd->ip->data.resolved_url = xstrdup(uri);
+		rpd->rc = 0;
+		return 1;
+	}
+	rpd->rc = do_http_get(&hg, uri, 0, &https_redirect);
 	if (rpd->rc) {
 		rpd->ip->http_code = hg.code;
 		rpd->ip->http_reason = hg.reason;
@@ -350,6 +404,18 @@ static int handle_line(void *data, const char *uri)
 		hg.reason = NULL;
 		http_get_free(&hg);
 		return 0;
+	}
+	if (https_redirect) {
+		rpd->ip->ops = get_ops_by_url_scheme("https");
+		if (!rpd->ip->ops) {
+			free(https_redirect);
+			rpd->rc = -IP_ERROR_UNSUPPORTED_FILE_TYPE;
+			return 0;
+		}
+		free(rpd->ip->data.resolved_url);
+		rpd->ip->data.resolved_url = https_redirect;
+		rpd->rc = 0;
+		return 1;
 	}
 
 	rpd->rc = setup_remote(rpd->ip, hg.headers, hg.fd);
@@ -382,15 +448,27 @@ static int open_remote(struct input_plugin *ip)
 	struct input_plugin_data *d = &ip->data;
 	struct http_get hg;
 	const char *val;
+	char *https_redirect = NULL;
 	int rc;
 
-	rc = do_http_get(&hg, d->filename, 0);
+	rc = do_http_get(&hg, d->filename, 0, &https_redirect);
 	if (rc) {
 		ip->http_code = hg.code;
 		ip->http_reason = hg.reason;
 		hg.reason = NULL;
 		http_get_free(&hg);
 		return rc;
+	}
+
+	if (https_redirect) {
+		ip->ops = get_ops_by_url_scheme("https");
+		if (!ip->ops) {
+			free(https_redirect);
+			return -IP_ERROR_UNSUPPORTED_FILE_TYPE;
+		}
+		free(d->resolved_url);
+		d->resolved_url = https_redirect;
+		return 0;
 	}
 
 	val = keyvals_get_val(hg.headers, "Content-Type");
@@ -420,8 +498,9 @@ static void ip_init(struct input_plugin *ip, char *filename)
 		.bitrate            = -1,
 		.data = {
 			.fd         = -1,
+			.http_status = -1,
 			.filename   = filename,
-			.remote     = is_http_url(filename),
+			.remote     = is_remote_url(filename),
 			.channel_map = CHANNEL_MAP_INIT
 		}
 	};
@@ -431,8 +510,19 @@ static void ip_init(struct input_plugin *ip, char *filename)
 static void ip_reset(struct input_plugin *ip, int close_fd)
 {
 	int fd = ip->data.fd;
+	char *resolved_url = ip->data.resolved_url;
+	struct keyval *http_headers = ip->data.http_headers;
+	_Atomic int *abort_flag = ip->data.abort_flag;
+	int http_code = ip->http_code;
+	char *http_reason = ip->http_reason;
+
 	free(ip->data.metadata);
 	ip_init(ip, ip->data.filename);
+	ip->data.resolved_url = resolved_url;
+	ip->data.http_headers = http_headers;
+	ip->data.abort_flag = abort_flag;
+	ip->http_code = http_code;
+	ip->http_reason = http_reason;
 	if (fd != -1) {
 		if (close_fd)
 			close(fd);
@@ -538,6 +628,7 @@ void ip_load_plugins(void)
 		priority_ptr = dlsym(so, "ip_priority");
 		ip->extensions = dlsym(so, "ip_extensions");
 		ip->mime_types = dlsym(so, "ip_mime_types");
+		ip->url_schemes = dlsym(so, "ip_url_schemes");
 		ip->ops = dlsym(so, "ip_ops");
 		ip->options = dlsym(so, "ip_options");
 		if (!priority_ptr || !ip->extensions || !ip->mime_types || !ip->ops || !ip->options) {
@@ -578,6 +669,10 @@ void ip_delete(struct input_plugin *ip)
 	if (ip->open)
 		ip_close(ip);
 	free(ip->data.filename);
+	free(ip->data.resolved_url);
+	if (ip->data.http_headers)
+		keyvals_free(ip->data.http_headers);
+	free(ip->http_reason);
 	free(ip);
 }
 
@@ -587,8 +682,24 @@ int ip_open(struct input_plugin *ip)
 
 	BUG_ON(ip->open);
 
+	ip->http_code = -1;
+	free(ip->http_reason);
+	ip->http_reason = NULL;
+	ip->data.http_status = -1;
+	ip->data.seekable_remote = 0;
+
 	/* set fd and ops, call ops->open */
-	if (ip->data.remote) {
+	if (ip->data.resolved_url || is_https_url(ip->data.filename)) {
+		const char *target = ip->data.resolved_url ? ip->data.resolved_url : ip->data.filename;
+		const char *scheme = is_https_url(target) ? "https" : "http";
+
+		ip->data.remote = 1;
+		ip->ops = get_ops_by_url_scheme(scheme);
+		if (!ip->ops)
+			rc = -IP_ERROR_UNSUPPORTED_FILE_TYPE;
+		else
+			rc = ip->ops->open(&ip->data);
+	} else if (ip->data.remote) {
 		rc = open_remote(ip);
 		if (rc == 0)
 			rc = ip->ops->open(&ip->data);
@@ -604,6 +715,18 @@ int ip_open(struct input_plugin *ip)
 	}
 
 	if (rc) {
+		if (ip->data.http_status > 0) {
+			ip->http_code = ip->data.http_status;
+			free(ip->http_reason);
+			if (ip->http_code == 403)
+				ip->http_reason = xstrdup("Forbidden");
+			else if (ip->http_code == 401)
+				ip->http_reason = xstrdup("Unauthorized");
+			else if (ip->http_code == 404)
+				ip->http_reason = xstrdup("Not Found");
+			else
+				ip->http_reason = xstrdup("HTTP Error");
+		}
 		d_print("opening `%s' failed: %d %s\n", ip->data.filename, rc,
 				rc == -1 ? strerror(errno) : "");
 		ip_reset(ip, 1);
@@ -653,6 +776,9 @@ void ip_setup(struct input_plugin *ip)
 
 int ip_close(struct input_plugin *ip)
 {
+	char *resolved_url = ip->data.resolved_url;
+	struct keyval *http_headers = ip->data.http_headers;
+	_Atomic int *abort_flag = ip->data.abort_flag;
 	int rc;
 
 	rc = ip->ops->close(&ip->data);
@@ -667,13 +793,14 @@ int ip_close(struct input_plugin *ip)
 	free(ip->http_reason);
 
 	ip_init(ip, ip->data.filename);
+	ip->data.resolved_url = resolved_url;
+	ip->data.http_headers = http_headers;
+	ip->data.abort_flag = abort_flag;
 	return rc;
 }
 
 int ip_read(struct input_plugin *ip, char *buffer, int count)
 {
-	struct timeval tv;
-	fd_set readfds;
 	/* 4608 seems to be optimal for mp3s, 4096 for oggs */
 	char tmp[8 * 1024];
 	char *buf;
@@ -682,20 +809,25 @@ int ip_read(struct input_plugin *ip, char *buffer, int count)
 
 	BUG_ON(count <= 0);
 
-	FD_ZERO(&readfds);
-	FD_SET(ip->data.fd, &readfds);
-	/* zero timeout -> return immediately */
-	tv.tv_sec = 0;
-	tv.tv_usec = 50e3;
-	rc = select(ip->data.fd + 1, &readfds, NULL, NULL, &tv);
-	if (rc == -1) {
-		if (errno == EINTR)
+	if (ip->data.fd >= 0) {
+		struct timeval tv;
+		fd_set readfds;
+
+		FD_ZERO(&readfds);
+		FD_SET(ip->data.fd, &readfds);
+		/* zero timeout -> return immediately */
+		tv.tv_sec = 0;
+		tv.tv_usec = 50e3;
+		rc = select(ip->data.fd + 1, &readfds, NULL, NULL, &tv);
+		if (rc == -1) {
+			if (errno == EINTR)
+				errno = EAGAIN;
+			return -1;
+		}
+		if (rc == 0) {
 			errno = EAGAIN;
-		return -1;
-	}
-	if (rc == 0) {
-		errno = EAGAIN;
-		return -1;
+			return -1;
+		}
 	}
 
 	buf = buffer;
@@ -731,7 +863,7 @@ int ip_seek(struct input_plugin *ip, double offset)
 {
 	int rc;
 
-	if (ip->data.remote)
+	if (ip_is_live_stream(ip))
 		return -IP_ERROR_FUNCTION_NOT_SUPPORTED;
 	rc = ip->ops->seek(&ip->data, offset);
 	if (rc == 0)
@@ -746,7 +878,7 @@ int ip_read_comments(struct input_plugin *ip, struct keyval **comments)
 
 	rc = ip->ops->read_comments(&ip->data, &kv);
 
-	if (ip->data.remote) {
+	if (ip_is_live_stream(ip)) {
 		GROWING_KEYVALS(c);
 
 		if (kv) {
@@ -773,12 +905,12 @@ int ip_read_comments(struct input_plugin *ip, struct keyval **comments)
 
 	*comments = kv;
 
-	return ip->data.remote ? 0 : rc;
+	return ip_is_live_stream(ip) ? 0 : rc;
 }
 
 int ip_duration(struct input_plugin *ip)
 {
-	if (ip->data.remote)
+	if (ip_is_live_stream(ip))
 		return -1;
 	if (ip->duration == -1)
 		ip->duration = ip->ops->duration(&ip->data);
@@ -789,7 +921,7 @@ int ip_duration(struct input_plugin *ip)
 
 int ip_bitrate(struct input_plugin *ip)
 {
-	if (ip->data.remote)
+	if (ip_is_live_stream(ip))
 		return -1;
 	if (ip->bitrate == -1)
 		ip->bitrate = ip->ops->bitrate(&ip->data);
@@ -805,7 +937,7 @@ int ip_current_bitrate(struct input_plugin *ip)
 
 char *ip_codec(struct input_plugin *ip)
 {
-	if (ip->data.remote)
+	if (ip_is_live_stream(ip))
 		return NULL;
 	if (!ip->codec)
 		ip->codec = ip->ops->codec(&ip->data);
@@ -814,7 +946,7 @@ char *ip_codec(struct input_plugin *ip)
 
 char *ip_codec_profile(struct input_plugin *ip)
 {
-	if (ip->data.remote)
+	if (ip_is_live_stream(ip))
 		return NULL;
 	if (!ip->codec_profile)
 		ip->codec_profile = ip->ops->codec_profile(&ip->data);
@@ -847,6 +979,44 @@ const char *ip_get_metadata(struct input_plugin *ip)
 int ip_is_remote(struct input_plugin *ip)
 {
 	return ip->data.remote;
+}
+
+int ip_is_seekable_remote(struct input_plugin *ip)
+{
+	return ip->data.remote && ip->data.seekable_remote;
+}
+
+int ip_is_live_stream(struct input_plugin *ip)
+{
+	return ip->data.remote && !ip->data.seekable_remote;
+}
+
+void ip_set_resolved(struct input_plugin *ip, const char *resolved_url,
+		const struct keyval *headers)
+{
+	free(ip->data.resolved_url);
+	ip->data.resolved_url = resolved_url ? xstrdup(resolved_url) : NULL;
+	if (ip->data.http_headers) {
+		keyvals_free(ip->data.http_headers);
+		ip->data.http_headers = NULL;
+	}
+	if (headers)
+		ip->data.http_headers = keyvals_dup(headers);
+}
+
+int ip_has_resolved(struct input_plugin *ip)
+{
+	return ip->data.resolved_url != NULL;
+}
+
+void ip_set_abort_flag(struct input_plugin *ip, _Atomic int *abort_flag)
+{
+	ip->data.abort_flag = abort_flag;
+}
+
+int ip_get_http_code(struct input_plugin *ip)
+{
+	return ip->http_code;
 }
 
 int ip_metadata_changed(struct input_plugin *ip)
@@ -995,7 +1165,8 @@ char *ip_get_error_msg(struct input_plugin *ip, int rc, const char *arg)
 		snprintf(buffer, sizeof(buffer), "%s: invalid HTTP response", arg);
 		break;
 	case IP_ERROR_HTTP_STATUS:
-		snprintf(buffer, sizeof(buffer), "%s: %d %s", arg, ip->http_code, ip->http_reason);
+		snprintf(buffer, sizeof(buffer), "%s: %d %s", arg, ip->http_code,
+				ip->http_reason ? ip->http_reason : "");
 		free(ip->http_reason);
 		ip->http_reason = NULL;
 		ip->http_code = -1;
@@ -1006,6 +1177,9 @@ char *ip_get_error_msg(struct input_plugin *ip, int rc, const char *arg)
 	case IP_ERROR_NOT_OPTION:
 		snprintf(buffer, sizeof(buffer),
 				"%s: no such option", arg);
+		break;
+	case IP_ERROR_ABORTED:
+		snprintf(buffer, sizeof(buffer), "%s: aborted", arg);
 		break;
 	case IP_ERROR_INTERNAL:
 		snprintf(buffer, sizeof(buffer), "%s: internal error", arg);

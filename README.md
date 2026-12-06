@@ -9,6 +9,25 @@ Copyright © 2004-2008 Timo Hirvonen <tihirvon@gmail.com>
 Copyright © 2008-2017 Various Authors
 
 
+## Fork Features
+
+This fork extends upstream cmus with two major additions (see [`artfx/README.md`](artfx/README.md) for detailed design and implementation notes):
+
+### Pitch-Invariant Playback Speed Control
+* Real-time speed adjustment from `0.25x` to `2.0x` using `[` and `]` (or `:speed [+|-]VALUE`).
+* WSOLA time-stretching preserves pitch across 16-bit and 32-bit PCM audio (including WebM and high-bit-depth FLAC) and works alongside `softvol` and ReplayGain.
+* Persisted via the `playback_speed` option.
+
+### Modular Streaming Support
+* **HTTPS & Seekable Remote Audio:** Plays HTTPS streams and direct remote audio files via the FFmpeg input plugin with duration, seeking, pause/resume, playback speed control, HTTP→HTTPS redirects, non-blocking abort, and local metadata caching.
+* **Unified Sources View (`8` / `:view source`):** Browse and search external streaming providers from one consistent cmus-native view:
+  * `Enter` open folder / play track, `Backspace` go up one level, `/` local filter, `S` remote search, `e`/`y`/`a` add to queue/playlist/library, `r` reload.
+  * Commands: `:source-open <provider> [node_id]`, `:source-search <provider> <query>`, `:source-reload`.
+* **Extensible Provider Plugins (Protocol v1):** Any executable placed in `~/.config/cmus/providers/` (or `<datadir>/cmus/providers/`) implementing `info` / `browse` / `search` / `resolve` over tab-separated UTF-8 works automatically with zero C changes.
+  * Bundled Python 3 stdlib providers: **`mp3quran`** (mp3quran.net reciter → moshaf → surah catalog) and **`youtube`** (YouTube search + lazy URL resolution via `yt-dlp`).
+  * Starter template and validator included at `providers/_template.py` and `scripts/check_provider.sh`.
+
+
 ## Configuration
 
     $ ./configure

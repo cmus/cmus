@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""cmus Protocol v1 streaming provider for mp3quran.net (Python 3 stdlib only)."""
+
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+API_RECITERS = "https://www.mp3quran.net/api/v3/reciters?language=eng"
+CACHE_TTL_SECONDS = 7 * 24 * 3600
+USER_AGENT = "cmus-mp3quran-provider/1.0"
+
+SURAH_NAMES = {
+    1: "Al-Fatihah", 2: "Al-Baqarah", 3: "Ali 'Imran", 4: "An-Nisa",
+    5: "Al-Ma'idah", 6: "Al-An'am", 7: "Al-A'raf", 8: "Al-Anfal",
+    9: "At-Tawbah", 10: "Yunus", 11: "Hud", 12: "Yusuf",
+    13: "Ar-Ra'd", 14: "Ibrahim", 15: "Al-Hijr", 16: "An-Nahl",
+    17: "Al-Isra", 18: "Al-Kahf", 19: "Maryam", 20: "Ta-Ha",
+    21: "Al-Anbiya", 22: "Al-Hajj", 23: "Al-Mu'minun", 24: "An-Nur",
+    25: "Al-Furqan", 26: "Ash-Shu'ara", 27: "An-Naml", 28: "Al-Qasas",
+    29: "Al-'Ankabut", 30: "Ar-Rum", 31: "Luqman", 32: "As-Sajdah",
+    33: "Al-Ahzab", 34: "Saba", 35: "Fatir", 36: "Ya-Sin",
+    37: "As-Saffat", 38: "Sad", 39: "Az-Zumar", 40: "Ghafir",
+    41: "Fussilat", 42: "Ash-Shura", 43: "Az-Zukhruf", 44: "Ad-Dukhan",
+    45: "Al-Jathiyah", 46: "Al-Ahqaf", 47: "Muhammad", 48: "Al-Fath",
+    49: "Al-Hujurat", 50: "Qaf", 51: "Adh-Dhariyat", 52: "At-Tur",
+    53: "An-Najm", 54: "Al-Qamar", 55: "Ar-Rahman", 56: "Al-Waqi'ah",
+    57: "Al-Hadid", 58: "Al-Mujadila", 59: "Al-Hashr", 60: "Al-Mumtahanah",
+    61: "As-Saff", 62: "Al-Jumu'ah", 63: "Al-Munafiqun", 64: "At-Taghabun",
+    65: "At-Talaq", 66: "At-Tahrim", 67: "Al-Mulk", 68: "Al-Qalam",
+    69: "Al-Haqqah", 70: "Al-Ma'arij", 71: "Nuh", 72: "Al-Jinn",
+    73: "Al-Muzzammil", 74: "Al-Muddaththir", 75: "Al-Qiyamah", 76: "Al-Insan",
+    77: "Al-Mursalat", 78: "An-Naba", 79: "An-Nazi'at", 80: "'Abasa",
+    81: "At-Takwir", 82: "Al-Infitar", 83: "Al-Mutaffifin", 84: "Al-Inshiqaq",
+    85: "Al-Buruj", 86: "At-Tariq", 87: "Al-A'la", 88: "Al-Ghashiyah",
+    89: "Al-Fajr", 90: "Al-Balad", 91: "Ash-Shams", 92: "Al-Layl",
+    93: "Ad-Duha", 94: "Ash-Sharh", 95: "At-Tin", 96: "Al-'Alaq",
+    97: "Al-Qadr", 98: "Al-Bayyinah", 99: "Az-Zalzalah", 100: "Al-'Adiyat",
+    101: "Al-Qari'ah", 102: "At-Takathur", 103: "Al-'Asr", 104: "Al-Humazah",
+    105: "Al-Fil", 106: "Quraysh", 107: "Al-Ma'un", 108: "Al-Kawthar",
+    109: "Al-Kafirun", 110: "An-Nasr", 111: "Al-Masad", 112: "Al-Ikhlas",
+    113: "Al-Falaq", 114: "An-Nas",
+}
+
+
+def clean(val) -> str:
+    if val is None:
+        return ""
+    return str(val).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+
+
+def emit(*cols) -> None:
+    print("\t".join(clean(c) for c in cols))
+
+
+def cache_path() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME")
+    if base:
+        root = Path(base)
+    else:
+        root = Path.home() / ".cache"
+    return root / "cmus" / "providers" / "mp3quran" / "reciters_eng.json"
+
+
+def load_reciters() -> list:
+    path = cache_path()
+    now = time.time()
+    stale_data = None
+
+    if path.exists():
+        try:
+            mtime = path.stat().st_mtime
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            reciters = raw.get("reciters", [])
+            if now - mtime < CACHE_TTL_SECONDS and reciters:
+                return reciters
+            stale_data = reciters
+        except Exception:
+            pass
+
+    req = urllib.request.Request(API_RECITERS, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            body = resp.read().decode("utf-8")
+        raw = json.loads(body)
+        reciters = raw.get("reciters", [])
+        if reciters:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(body, encoding="utf-8")
+            tmp.replace(path)
+            return reciters
+    except Exception as exc:
+        if stale_data is not None:
+            return stale_data
+        sys.exit(f"failed to fetch mp3quran catalog: {exc}")
+
+    return stale_data or []
+
+
+def parse_surah_list(surah_list_str: str) -> list:
+    ids = []
+    for part in str(surah_list_str or "").split(","):
+        part = part.strip()
+        if part.isdigit():
+            sid = int(part)
+            if 1 <= sid <= 114:
+                ids.append(sid)
+    return ids
+
+
+def emit_moshaf_tracks(reciter: dict, moshaf: dict) -> None:
+    server = str(moshaf.get("server", "")).strip()
+    if not server:
+        return
+    if not server.endswith("/"):
+        server += "/"
+    reciter_name = clean(reciter.get("name", ""))
+    moshaf_name = clean(moshaf.get("name", ""))
+    for sid in parse_surah_list(moshaf.get("surah_list", "")):
+        sname = SURAH_NAMES.get(sid, f"Surah {sid:03d}")
+        url = f"{server}{sid:03d}.mp3"
+        emit("track", url, f"{sid:03d} {sname}", reciter_name, moshaf_name, -1, "file")
+
+
+def cmd_info() -> None:
+    emit("protocol", 1)
+    emit("name", "mp3quran")
+    emit("title", "MP3Quran")
+    emit("capabilities", "browse,search")
+
+
+def cmd_browse(node_id: str) -> None:
+    reciters = load_reciters()
+    if not node_id:
+        for r in sorted(reciters, key=lambda x: clean(x.get("name", "")).lower()):
+            rid = r.get("id")
+            moshafs = r.get("moshaf") or []
+            if not rid or not moshafs:
+                continue
+            if len(moshafs) == 1:
+                cnt = len(parse_surah_list(moshafs[0].get("surah_list", "")))
+                info = f"{cnt} surahs"
+            else:
+                info = f"{len(moshafs)} moshafs"
+            emit("dir", f"reciter:{rid}", r.get("name", ""), info)
+        return
+
+    if node_id.startswith("reciter:"):
+        target_rid = node_id.split(":", 1)[1]
+        for r in reciters:
+            if str(r.get("id")) == target_rid:
+                moshafs = r.get("moshaf") or []
+                if len(moshafs) == 1:
+                    emit_moshaf_tracks(r, moshafs[0])
+                else:
+                    for m in moshafs:
+                        mid = m.get("id")
+                        cnt = len(parse_surah_list(m.get("surah_list", "")))
+                        emit("dir", f"moshaf:{target_rid}:{mid}", m.get("name", ""), f"{cnt} surahs")
+                return
+        sys.exit(f"reciter not found: {target_rid}")
+
+    if node_id.startswith("moshaf:"):
+        parts = node_id.split(":")
+        if len(parts) != 3:
+            sys.exit(f"invalid moshaf id: {node_id}")
+        _, target_rid, target_mid = parts
+        for r in reciters:
+            if str(r.get("id")) == target_rid:
+                for m in r.get("moshaf") or []:
+                    if str(m.get("id")) == target_mid:
+                        emit_moshaf_tracks(r, m)
+                        return
+        sys.exit(f"moshaf not found: {node_id}")
+
+    sys.exit(f"unknown browse id: {node_id}")
+
+
+def cmd_search(query: str) -> None:
+    q = query.strip().lower()
+    if not q:
+        return
+    reciters = load_reciters()
+
+    # 1. Matching reciters as navigable dirs
+    for r in sorted(reciters, key=lambda x: clean(x.get("name", "")).lower()):
+        name = clean(r.get("name", ""))
+        moshafs = r.get("moshaf") or []
+        if not moshafs:
+            continue
+        if q in name.lower():
+            info = f"{len(moshafs)} moshafs" if len(moshafs) > 1 else f"{len(parse_surah_list(moshafs[0].get('surah_list', '')))} surahs"
+            emit("dir", f"reciter:{r.get('id')}", name, info)
+
+    # 2. Matching surah names/numbers across reciters (capped for responsiveness)
+    matching_surahs = []
+    for sid, sname in SURAH_NAMES.items():
+        if q in sname.lower() or q == str(sid) or q == f"{sid:03d}":
+            matching_surahs.append((sid, sname))
+
+    if matching_surahs:
+        emitted = 0
+        for sid, sname in matching_surahs[:5]:
+            for r in reciters:
+                moshafs = r.get("moshaf") or []
+                if not moshafs:
+                    continue
+                m = moshafs[0]
+                if sid in parse_surah_list(m.get("surah_list", "")):
+                    server = str(m.get("server", "")).strip()
+                    if not server:
+                        continue
+                    if not server.endswith("/"):
+                        server += "/"
+                    emit(
+                        "track",
+                        f"{server}{sid:03d}.mp3",
+                        f"{sid:03d} {sname}",
+                        r.get("name", ""),
+                        m.get("name", ""),
+                        -1,
+                        "file",
+                    )
+                    emitted += 1
+                    if emitted >= 50:
+                        return
+
+
+def main() -> None:
+    if len(sys.argv) < 2:
+        sys.exit("usage: mp3quran <info|browse|search> [args...]")
+    cmd = sys.argv[1]
+    if cmd == "info":
+        cmd_info()
+    elif cmd == "browse":
+        cmd_browse(sys.argv[2] if len(sys.argv) > 2 else "")
+    elif cmd == "search":
+        cmd_search(sys.argv[2] if len(sys.argv) > 2 else "")
+    else:
+        sys.exit(f"unsupported command: {cmd}")
+
+
+if __name__ == "__main__":
+    main()

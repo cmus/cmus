@@ -41,6 +41,8 @@
 #include "debug.h"
 #include "discid.h"
 #include "mpris.h"
+#include "stream/provider.h"
+#include "source_view.h"
 #ifdef HAVE_CONFIG
 #include "config/curses.h"
 #endif
@@ -161,6 +163,7 @@ char *track_win_alt_format = NULL;
 char *list_win_format = NULL;
 char *list_win_format_va = NULL;
 char *list_win_alt_format = NULL;
+char *source_track_format = NULL;
 char *clipped_text_format = NULL;
 char *clipped_text_internal = NULL;
 char *current_format = NULL;
@@ -252,6 +255,7 @@ enum format_id {
 	FMT_TRACKWIN_VA,
 	FMT_TREEWIN,
 	FMT_TREEWIN_ARTIST,
+	FMT_SOURCE_TRACK,
 
 	NR_FMTS
 };
@@ -275,6 +279,7 @@ static const struct {
 		"%{?show_current_bitrate & bitrate>=0? %{bitrate} kbps }"
 		"%= "
 		"%{?repeat_current?repeat current?%{?play_library?%{?playlist_mode!=\"all\"?%{playlist_mode} from }%{?play_sorted?sorted }library?playlist}} | "
+		"%{?speed?speed: %{speed}x | }"
 		"%{?volume>=0?%{?lvolume!=rvolume?%{lvolume}%% %{rvolume}?%{volume}}%% | }"
 		"%1{continue}%1{follow}%1{repeat}%1{shuffle} "
 	},
@@ -289,6 +294,7 @@ static const struct {
 	[FMT_TRACKWIN_VA]	= { "format_trackwin_va"	, "%3n. %t (%a)%= %d "					},
 	[FMT_TREEWIN]		= { "format_treewin"		, "  %l"						},
 	[FMT_TREEWIN_ARTIST]	= { "format_treewin_artist"	, "%a"							},
+	[FMT_SOURCE_TRACK]	= { "format_source_track"	, " %-25%a %t%= %{?stream?LIVE?%{?d?%d?--:--}} "	},
 
 	[NR_FMTS] =
 
@@ -467,6 +473,24 @@ static void set_replaygain_preamp(void *data, const char *buf)
 	player_set_rg_preamp(val);
 }
 
+static void get_playback_speed(void *data, char *buf, size_t size)
+{
+	snprintf(buf, size, "%g", playback_speed);
+}
+
+static void set_playback_speed(void *data, const char *buf)
+{
+	double val;
+	char *end;
+
+	val = strtod(buf, &end);
+	if (end == buf) {
+		error_msg("floating point number expected");
+		return;
+	}
+	player_set_speed(val);
+}
+
 static void get_softvol_state(void *data, char *buf, size_t size)
 {
 	snprintf(buf, size, "%d %d", soft_vol_l, soft_vol_r);
@@ -508,6 +532,47 @@ static void set_status_display_program(void *data, const char *buf)
 	status_display_program = NULL;
 	if (buf[0])
 		status_display_program = expand_filename(buf);
+}
+
+static void get_stream_provider_dir(void *data, char *buf, size_t size)
+{
+	if (stream_provider_dir)
+		strscpy(buf, stream_provider_dir, size);
+}
+
+static void set_stream_provider_dir(void *data, const char *buf)
+{
+	free(stream_provider_dir);
+	stream_provider_dir = NULL;
+	if (buf[0])
+		stream_provider_dir = expand_filename(buf);
+	stream_providers_reload();
+}
+
+static void get_stream_timeout(void *data, char *buf, size_t size)
+{
+	buf_int(buf, stream_timeout, size);
+}
+
+static void set_stream_timeout(void *data, const char *buf)
+{
+	int val;
+
+	if (parse_int(buf, 1, 300, &val))
+		stream_timeout = val;
+}
+
+static void get_stream_resolve_cache_ttl(void *data, char *buf, size_t size)
+{
+	buf_int(buf, stream_resolve_cache_ttl, size);
+}
+
+static void set_stream_resolve_cache_ttl(void *data, const char *buf)
+{
+	int val;
+
+	if (parse_int(buf, 0, 86400, &val))
+		stream_resolve_cache_ttl = val;
 }
 
 static void get_tree_width_percent(void *data, char *buf, size_t size)
@@ -731,7 +796,7 @@ static void toggle_confirm_run(void *data)
 }
 
 const char * const view_names[NR_VIEWS + 1] = {
-	"tree", "sorted", "playlist", "queue", "browser", "filters", "settings", NULL
+	"tree", "sorted", "playlist", "queue", "browser", "filters", "settings", "source", NULL
 };
 
 static void get_play_library(void *data, char *buf, size_t size)
@@ -1597,6 +1662,8 @@ static char **id_to_fmt(enum format_id id)
 		return &tree_win_artist_format;
 	case FMT_STATUSLINE:
 		return &statusline_format;
+	case FMT_SOURCE_TRACK:
+		return &source_track_format;
 	default:
 		die("unhandled format code: %d\n", id);
 	}
@@ -1688,8 +1755,12 @@ static const struct {
 	DT(shuffle)
 	DT(follow)
 	DT(softvol)
+	DN(playback_speed)
 	DN(softvol_state)
 	DN_FLAGS(status_display_program, OPT_PROGRAM_PATH)
+	DN_FLAGS(stream_provider_dir, OPT_PROGRAM_PATH)
+	DN(stream_timeout)
+	DN(stream_resolve_cache_ttl)
 	DT(wrap_search)
 	DT(skip_track_info)
 	DT(ignore_duplicates)

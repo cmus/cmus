@@ -27,6 +27,7 @@
 #include "gbuf.h"
 #include "options.h"
 #include "pl_env.h"
+#include "stream/provider.h"
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -39,15 +40,15 @@
 #include <errno.h>
 #include <sys/mman.h>
 
-#define CACHE_VERSION   0x0d
+#define CACHE_VERSION   0x0e
 
 #define CACHE_64_BIT	0x01
 #define CACHE_BE	0x02
 
 #define CACHE_RESERVED_PATTERN  	0xff
 
-#define CACHE_ENTRY_USED_SIZE		28
-#define CACHE_ENTRY_RESERVED_SIZE	52
+#define CACHE_ENTRY_USED_SIZE		29
+#define CACHE_ENTRY_RESERVED_SIZE	51
 #define CACHE_ENTRY_TOTAL_SIZE	(CACHE_ENTRY_RESERVED_SIZE + CACHE_ENTRY_USED_SIZE)
 
 // Cmus Track Cache version X + 4 bytes flags
@@ -64,6 +65,7 @@ struct cache_entry {
 	int32_t duration;
 	int32_t bitrate;
 	int32_t bpm;
+	uint8_t media_kind;
 
 	// when introducing new fields decrease the reserved space accordingly
 	uint8_t _reserved[CACHE_ENTRY_RESERVED_SIZE];
@@ -143,6 +145,8 @@ static struct track_info *cache_entry_to_ti(struct cache_entry *e)
 	ti->mtime = e->mtime;
 	ti->play_count = e->play_count;
 	ti->bpm = e->bpm;
+	if (e->media_kind <= MEDIA_LIVE_STREAM)
+		ti->media_kind = e->media_kind;
 
 	// count strings (filename + codec + codec_profile + key/val pairs)
 	count = 0;
@@ -214,6 +218,19 @@ static void do_cache_remove_ti(struct track_info *ti, unsigned int hash)
 void cache_remove_ti(struct track_info *ti)
 {
 	do_cache_remove_ti(ti, hash_str(ti->filename));
+}
+
+void cache_put_ti(struct track_info *ti)
+{
+	unsigned int hash = hash_str(ti->filename);
+	struct track_info *old = lookup_cache_entry(ti->filename, hash);
+
+	if (old == ti)
+		return;
+	if (old)
+		do_cache_remove_ti(old, hash);
+	track_info_ref(ti);
+	add_ti(ti, hash);
 }
 
 static int read_cache(void)
@@ -344,6 +361,7 @@ static void write_ti(int fd, struct gbuf *buf, struct track_info *ti, unsigned i
 	e.mtime = ti->mtime;
 	e.play_count = ti->play_count;
 	e.bpm = ti->bpm;
+	e.media_kind = ti->media_kind;
 	len[count] = strlen(proc_filename) + 1;
 	e.size += len[count++];
 	len[count] = (ti->codec ? strlen(ti->codec) : 0) + 1;
@@ -419,26 +437,67 @@ static struct track_info *ip_get_ti(const char *filename)
 {
 	struct track_info *ti = NULL;
 	struct input_plugin *ip;
-	struct keyval *comments;
+	struct keyval *comments = NULL;
+	struct stream_resolved res;
+	bool has_res = false;
 	int rc;
 
+	memset(&res, 0, sizeof(res));
+	res.duration = -1;
+
 	ip = ip_new(filename);
+	if (stream_url_needs_resolve(filename)) {
+		if (stream_resolve_sync(filename, false, &res, NULL) == 0) {
+			has_res = true;
+			ip_set_resolved(ip, res.url, res.headers);
+		}
+	}
+
 	rc = ip_open(ip);
 	if (rc) {
+		if (has_res)
+			stream_resolved_clear(&res);
 		ip_delete(ip);
 		return NULL;
 	}
 
 	rc = ip_read_comments(ip, &comments);
 	if (!rc) {
+		if (has_res && (res.title || res.artist || res.album)) {
+			GROWING_KEYVALS(c);
+			if (comments) {
+				keyvals_init(&c, comments);
+				keyvals_free(comments);
+			}
+			if (res.title && !keyvals_get_val_growing(&c, "title"))
+				keyvals_add(&c, "title", xstrdup(res.title));
+			if (res.artist && !keyvals_get_val_growing(&c, "artist"))
+				keyvals_add(&c, "artist", xstrdup(res.artist));
+			if (res.album && !keyvals_get_val_growing(&c, "album"))
+				keyvals_add(&c, "album", xstrdup(res.album));
+			keyvals_terminate(&c);
+			comments = c.keyvals;
+		}
 		ti = track_info_new(filename);
 		track_info_set_comments(ti, comments);
 		ti->duration = ip_duration(ip);
+		if (ti->duration <= 0 && has_res && res.duration > 0)
+			ti->duration = res.duration;
 		ti->bitrate = ip_bitrate(ip);
 		ti->codec = ip_codec(ip);
 		ti->codec_profile = ip_codec_profile(ip);
 		ti->mtime = ip_is_remote(ip) ? -1 : file_get_mtime(filename);
+		if (has_res && res.has_media_kind)
+			ti->media_kind = res.media_kind;
+		else if (ip_is_seekable_remote(ip))
+			ti->media_kind = MEDIA_URL_FILE;
+		else if (ip_is_live_stream(ip))
+			ti->media_kind = MEDIA_LIVE_STREAM;
+		else
+			ti->media_kind = MEDIA_FILE;
 	}
+	if (has_res)
+		stream_resolved_clear(&res);
 	ip_delete(ip);
 	return ti;
 }
@@ -463,7 +522,7 @@ struct track_info *cache_get_ti(const char *filename, int force)
 
 	ti = lookup_cache_entry(filename, hash);
 	if (ti) {
-		if ((!skip_track_info && ti->duration == 0 && !is_http_url(filename)) || force){
+		if ((!skip_track_info && ti->duration == 0 && !is_remote_url(filename)) || force){
 			do_cache_remove_ti(ti, hash);
 			ti = NULL;
 			reload = 1;
@@ -512,7 +571,14 @@ struct track_info **cache_refresh(int *count, int force)
 		 * changed:   tis[i]->next = new
 		 */
 
-		if (!is_url(ti->filename)) {
+		if (is_remote_url(ti->filename)) {
+			if (!force) {
+				// keep cached remote URLs unless forced
+				track_info_unref(ti);
+				tis[i] = NULL;
+				continue;
+			}
+		} else if (!is_url(ti->filename)) {
 			rc = stat(ti->filename, &st);
 			if (!rc && !force && ti->mtime == st.st_mtime) {
 				// unchanged

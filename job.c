@@ -384,7 +384,7 @@ static int handle_line(void *data, const char *line)
 	if (worker_cancelling())
 		return 1;
 
-	if (is_http_url(line) || is_cue_url(line)) {
+	if (is_remote_url(line) || is_cue_url(line)) {
 		add_url(line);
 	} else {
 		char *absolute = pl_env_var(line, NULL)
@@ -481,12 +481,22 @@ static void do_update_job(void *data)
 		struct stat s;
 		int rc;
 
+		if (is_remote_url(ti->filename)) {
+			if (!d->force) {
+				track_info_unref(ti);
+				d->ti[i] = NULL;
+				continue;
+			}
+			kind[i] = UPDATE_NONE;
+			continue;
+		}
+
 		rc = stat(ti->filename, &s);
 		if (rc || d->force || ti->mtime != s.st_mtime || ti->duration == 0) {
 			kind[i] = UPDATE_NONE;
-			if (!is_cue_url(ti->filename) && !is_http_url(ti->filename) && rc)
+			if (!is_cue_url(ti->filename) && rc)
 				kind[i] |= UPDATE_REMOVE;
-			else if (ti->mtime != s.st_mtime)
+			else if (!rc && ti->mtime != s.st_mtime)
 				kind[i] |= UPDATE_MTIME_CHANGED;
 		} else {
 			track_info_unref(ti);

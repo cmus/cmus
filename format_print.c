@@ -304,6 +304,9 @@ static int format_eval_cond(struct expr* expr, const struct format_option *fopts
 		return res;
 	}
 	if (strcmp(key, "stream") == 0) {
+		fo = find_fopt(fopts, "stream");
+		if (fo)
+			return !fo->empty;
 		fo = find_fopt(fopts, "filename");
 		return fo && is_http_url(fo->fo_str);
 	}

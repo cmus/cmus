@@ -38,7 +38,9 @@ cmus-y := \
 	filters.o format_print.o gbuf.o glob.o help.o history.o http.o id3.o input.o \
 	job.o keys.o keyval.o lib.o load_dir.o locking.o mergesort.o misc.o options.o \
 	output.o pcm.o player.o play_queue.o pl.o pl_env.o rbtree.o read_wrapper.o \
-	search_mode.o search.o server.o spawn.o tabexp_file.o tabexp.o track_info.o \
+	search_mode.o search.o server.o source_view.o spawn.o speed.o \
+	stream/adapter.o stream/provider.o stream/resolve.o stream/runner.o \
+	tabexp_file.o tabexp.o track_info.o \
 	track.o tree.o uchar.o u_collate.o ui_curses.o window.o worker.o xstrjoin.o
 
 cmus-$(CONFIG_MPRIS) += mpris.o
@@ -266,8 +268,9 @@ quiet_cmd_ttman = MAN    $@
 # }}}
 
 data		= $(wildcard data/*)
+providers	= providers/mp3quran providers/youtube
 
-clean		+= *.o ip/*.lo op/*.lo ip/*.so op/*.so *.lo cmus libcmus.a cmus.def cmus.base cmus.exp cmus-remote Doc/*.o Doc/ttman Doc/*.1 Doc/*.7 .install.log
+clean		+= *.o stream/*.o ip/*.lo op/*.lo ip/*.so op/*.so *.lo cmus libcmus.a cmus.def cmus.base cmus.exp cmus-remote Doc/*.o Doc/ttman Doc/*.1 Doc/*.7 .install.log
 distclean	+= .version config.mk config/*.h tags
 
 main: cmus cmus-remote
@@ -283,6 +286,7 @@ install-plugins: plugins
 
 install-data: man
 	$(INSTALL) -m644 $(datadir)/cmus $(data)
+	$(INSTALL) -m755 $(datadir)/cmus/providers $(providers)
 	$(INSTALL) -m644 $(mandir)/man1 $(man1)
 	$(INSTALL) -m644 $(mandir)/man7 $(man7)
 	$(INSTALL) -m755 $(exampledir) cmus-status-display

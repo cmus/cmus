@@ -411,7 +411,7 @@ static char *mpris_escape_uri(const char *prefix, const char *src,
 static char *mpris_track_uri(const char *filename)
 {
 	/* urls are already escaped, so just remove illegal chars */
-	if (is_http_url(filename))
+	if (is_remote_url(filename))
 		return mpris_escape_uri("", filename, mpris_uri_url_char_ok);
 
 	/* cmus uses raw paths internally for cue and cdda */
@@ -500,7 +500,7 @@ static int mpris_metadata(sd_bus *_bus, const char *_path,
 			free(uri);
 			CK(rc);
 		}
-		if (is_http_url(ti->filename))
+		if (ti->media_kind == MEDIA_LIVE_STREAM)
 			CK(mpris_msg_append_ss_dict(reply, "cmus:stream_title",
 						get_stream_title()));
 	}

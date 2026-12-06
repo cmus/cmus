@@ -23,6 +23,8 @@
 #include "sf.h"
 #include "channelmap.h"
 
+#include <stdatomic.h>
+
 struct input_plugin;
 
 void ip_load_plugins(void);
@@ -76,6 +78,13 @@ void ip_get_channel_map(struct input_plugin *ip, channel_position_t *channel_map
 const char *ip_get_filename(struct input_plugin *ip);
 const char *ip_get_metadata(struct input_plugin *ip);
 int ip_is_remote(struct input_plugin *ip);
+int ip_is_seekable_remote(struct input_plugin *ip);
+int ip_is_live_stream(struct input_plugin *ip);
+void ip_set_resolved(struct input_plugin *ip, const char *resolved_url,
+		const struct keyval *headers);
+int ip_has_resolved(struct input_plugin *ip);
+void ip_set_abort_flag(struct input_plugin *ip, _Atomic int *abort_flag);
+int ip_get_http_code(struct input_plugin *ip);
 int ip_metadata_changed(struct input_plugin *ip);
 int ip_eof(struct input_plugin *ip);
 void ip_add_options(void);

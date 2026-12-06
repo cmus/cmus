@@ -48,6 +48,8 @@
 #include "op.h"
 #include "mpris.h"
 #include "job.h"
+#include "source_view.h"
+#include "stream/provider.h"
 
 #include <stdlib.h>
 #include <ctype.h>
@@ -352,6 +354,8 @@ struct window *current_win(void)
 		return browser_win;
 	case HELP_VIEW:
 		return help_win;
+	case SOURCE_VIEW:
+		return source_win;
 	case FILTERS_VIEW:
 	default:
 		return filters_win;
@@ -551,6 +555,23 @@ inside:
 	}
 err:
 	error_msg("expecting one argument: [+-]INTEGER[mh] or [+-]H:MM:SS");
+}
+
+static void cmd_speed(char *arg)
+{
+	double val;
+	if (arg == NULL) {
+		error_msg("usage: speed [+|-]VALUE");
+		return;
+	}
+
+	if (arg[0] == '+' || arg[0] == '-') {
+		val = playback_speed + atof(arg);
+	} else {
+		val = atof(arg);
+	}
+	player_set_speed(val);
+	update_statusline();
 }
 
 static void cmd_factivate(char *arg)
@@ -1566,6 +1587,8 @@ static void cmd_win_add_l(char *arg)
 		view_for_each_sel[cur_view](wrapper_cb, &add, 0, flag != 'n');
 	} else if (cur_view == BROWSER_VIEW) {
 		add_from_browser(lib_add_track, JOB_TYPE_LIB, flag != 'n');
+	} else if (cur_view == SOURCE_VIEW) {
+		source_view_add_selected(SOURCE_ADD_LIBRARY, flag != 'n');
 	}
 }
 
@@ -1588,6 +1611,8 @@ static void cmd_win_add_p(char *arg)
 				window_down(browser_win, 1);
 			free(sel);
 		}
+	} else if (cur_view == SOURCE_VIEW) {
+		source_view_add_selected(SOURCE_ADD_PLAYLIST, flag != 'n');
 	}
 }
 
@@ -1605,6 +1630,8 @@ static void cmd_win_add_Q(char *arg)
 		view_for_each_sel[cur_view](wrapper_cb, &add, 1, flag != 'n');
 	} else if (cur_view == BROWSER_VIEW) {
 		add_from_browser(play_queue_prepend, JOB_TYPE_QUEUE, flag != 'n');
+	} else if (cur_view == SOURCE_VIEW) {
+		source_view_add_selected(SOURCE_ADD_QUEUE_PREPEND, flag != 'n');
 	}
 }
 
@@ -1622,6 +1649,8 @@ static void cmd_win_add_q(char *arg)
 		view_for_each_sel[cur_view](wrapper_cb, &add, 0, flag != 'n');
 	} else if (cur_view == BROWSER_VIEW) {
 		add_from_browser(play_queue_append, JOB_TYPE_QUEUE, flag != 'n');
+	} else if (cur_view == SOURCE_VIEW) {
+		source_view_add_selected(SOURCE_ADD_QUEUE_APPEND, flag != 'n');
 	}
 }
 
@@ -1671,6 +1700,9 @@ static void cmd_win_activate(char *arg)
 		break;
 	case HELP_VIEW:
 		help_select();
+		break;
+	case SOURCE_VIEW:
+		source_view_enter();
 		break;
 	}
 
@@ -1904,12 +1936,75 @@ static void cmd_win_update(char *arg)
 	case BROWSER_VIEW:
 		browser_reload();
 		break;
+	case SOURCE_VIEW:
+		source_view_reload();
+		break;
 	}
 }
 
 static void cmd_browser_up(char *arg)
 {
 	browser_up();
+}
+
+static void cmd_source_open(char *arg)
+{
+	set_view(SOURCE_VIEW);
+	if (!arg || !arg[0]) {
+		source_view_open(NULL, NULL);
+		return;
+	}
+	char *space = strchr(arg, ' ');
+	if (space) {
+		char *prov = xstrndup(arg, space - arg);
+		const char *node = space + 1;
+		while (*node == ' ')
+			node++;
+		source_view_open(prov, node[0] ? node : NULL);
+		free(prov);
+	} else {
+		source_view_open(arg, NULL);
+	}
+}
+
+static void cmd_source_search(char *arg)
+{
+	if (!arg || !arg[0]) {
+		error_msg("usage: source-search <provider> <query>");
+		return;
+	}
+	char *space = strchr(arg, ' ');
+	if (!space) {
+		error_msg("usage: source-search <provider> <query>");
+		return;
+	}
+	char *prov = xstrndup(arg, space - arg);
+	const char *query = space + 1;
+	while (*query == ' ')
+		query++;
+	if (!query[0]) {
+		free(prov);
+		error_msg("usage: source-search <provider> <query>");
+		return;
+	}
+	set_view(SOURCE_VIEW);
+	source_view_search(prov, query);
+	free(prov);
+}
+
+static void cmd_source_search_prompt(char *arg)
+{
+	source_view_search_prompt();
+}
+
+static void cmd_source_up(char *arg)
+{
+	source_view_up();
+}
+
+static void cmd_source_reload(char *arg)
+{
+	source_view_reload();
 }
 
 static void cmd_refresh(char *arg)
@@ -2686,6 +2781,12 @@ struct command commands[] = {
 	{ "showbind",              cmd_showbind,         1, 1,  expand_unbind_args,   0, 0          },
 	{ "shuffle",               cmd_reshuffle,        0, 0,  NULL,                 0, CMD_HIDDEN },
 	{ "source",                cmd_source,           1, 1,  expand_files,         0, CMD_UNSAFE },
+	{ "source-open",           cmd_source_open,      0, -1, NULL,                 0, 0          },
+	{ "source-reload",         cmd_source_reload,    0, 0,  NULL,                 0, 0          },
+	{ "source-search",         cmd_source_search,    1, -1, NULL,                 0, 0          },
+	{ "source-search-prompt",  cmd_source_search_prompt, 0, 0, NULL,              0, 0          },
+	{ "source-up",             cmd_source_up,        0, 0,  NULL,                 0, 0          },
+	{ "speed",                 cmd_speed,            1, 1,  NULL,                 0, 0          },
 	{ "toggle",                cmd_toggle,           1, 1,  expand_toptions,      0, 0          },
 	{ "tqueue",                cmd_tqueue,           0, 1,  NULL,                 0, 0          },
 	{ "unbind",                cmd_unbind,           1, 1,  expand_unbind_args,   0, 0          },

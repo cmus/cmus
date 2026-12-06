@@ -59,6 +59,12 @@ struct track_info *track_info_new(const char *filename)
 	ti->codec = NULL;
 	ti->codec_profile = NULL;
 	ti->output_gain = 0;
+	if (is_http_url(filename))
+		ti->media_kind = MEDIA_LIVE_STREAM;
+	else if (is_https_url(filename))
+		ti->media_kind = MEDIA_URL_FILE;
+	else
+		ti->media_kind = MEDIA_FILE;
 
 	return ti;
 }
