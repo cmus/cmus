@@ -134,8 +134,15 @@ toggle this setting by pressing *shift-C*.
 
 [F]ollow
 
-    If this is on, cmus will select the currently playing track on track change.
-Press *f* to toggle this option.
+    When playback advances to another library track, the library selection
+moves to that track. Follow changes the highlighted selection, not what plays
+next. For example, with Follow on, pressing *b* moves the library selection to
+the next track as it starts playing. With Follow off, the selection stays
+where you left it.
+
+    In the tree view, *auto_expand_albums_follow* controls whether following
+the playing track also expands its artist and selects its album. It does not
+turn Follow on. Press *f* to toggle Follow.
 
 [R]epeat
 
