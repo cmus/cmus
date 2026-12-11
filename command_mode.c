@@ -1012,6 +1012,11 @@ static void cmd_run(char *arg)
 	if (av == NULL) {
 		return;
 	}
+	if (ac == 0 || files_idx == 0) {
+		error_msg("no command to run");
+		free_str_array(av);
+		return;
+	}
 
 	/* collect selected files (struct track_info) */
 	switch (cur_view) {
