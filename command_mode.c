@@ -965,6 +965,8 @@ skip_spaces:
 		while (*cmd == ' ')
 			cmd++;
 	}
+	if (av == NULL)
+		av = xnew(char *, 1);
 	av[nr] = NULL;
 	*ac = nr;
 	return av;
@@ -988,7 +990,7 @@ static int add_ti(void *data, struct track_info *ti)
 	struct track_info_selection *sel = data;
 	if (sel->tis_nr == sel->tis_alloc) {
 		sel->tis_alloc = sel->tis_alloc ? sel->tis_alloc * 2 : 8;
-		sel->tis = xrenew(struct track_info *, sel->tis, sel->tis_alloc);
+		sel->tis = xrenew(struct track_info *, sel->tis, sel->tis_alloc + 1);
 	}
 	track_info_ref(ti);
 	sel->tis[sel->tis_nr++] = ti;
@@ -1008,6 +1010,11 @@ static void cmd_run(char *arg)
 
 	av = parse_cmd(arg, &files_idx, &ac);
 	if (av == NULL) {
+		return;
+	}
+	if (ac == 0 || files_idx == 0) {
+		error_msg("no command to run");
+		free_str_array(av);
 		return;
 	}
 
