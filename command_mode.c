@@ -990,7 +990,7 @@ static int add_ti(void *data, struct track_info *ti)
 	struct track_info_selection *sel = data;
 	if (sel->tis_nr == sel->tis_alloc) {
 		sel->tis_alloc = sel->tis_alloc ? sel->tis_alloc * 2 : 8;
-		sel->tis = xrenew(struct track_info *, sel->tis, sel->tis_alloc);
+		sel->tis = xrenew(struct track_info *, sel->tis, sel->tis_alloc + 1);
 	}
 	track_info_ref(ti);
 	sel->tis[sel->tis_nr++] = ti;
