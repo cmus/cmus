@@ -965,6 +965,8 @@ skip_spaces:
 		while (*cmd == ' ')
 			cmd++;
 	}
+	if (av == NULL)
+		av = xnew(char *, 1);
 	av[nr] = NULL;
 	*ac = nr;
 	return av;
