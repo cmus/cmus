@@ -439,7 +439,7 @@ static int libcdio_read_comments(struct input_plugin_data *ip_data, struct keyva
 
 		cddb_disc_set_length(cddb_disc, cdio_get_track_lba(priv->cdio,
 					CDIO_CDROM_LEADOUT_TRACK) / CDIO_CD_FRAMES_PER_SEC);
-		if (cddb_query(cddb_conn, cddb_disc) == 1 && cddb_read(cddb_conn, cddb_disc)) {
+		if (cddb_query(cddb_conn, cddb_disc) > 0 && cddb_read(cddb_conn, cddb_disc)) {
 			albumartist = cddb_disc_get_artist(cddb_disc);
 			album = cddb_disc_get_title(cddb_disc);
 			genre = cddb_disc_get_genre(cddb_disc);
@@ -520,7 +520,7 @@ static int libcdio_set_cddb_url(const char *val)
 static int libcdio_get_cddb_url(char **val)
 {
 	if (!cddb_url)
-		cddb_url = xstrdup("freedb.freedb.org:8880");
+		cddb_url = xstrdup("http://gnudb.gnudb.org:80/~cddb/cddb.cgi");
 	*val = xstrdup(cddb_url);
 	return 0;
 }

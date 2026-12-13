@@ -1555,9 +1555,9 @@ dsp.aaudio.min_buffer_capacity_ms (0)
 	may make the UI laggy. If left unset, a sensible default is used.
 
 input.cdio.cddb_url
-	CDDB URL (default: freedb.freedb.org:8880). Uses HTTP if prefixed with
-	"http://" (e.g.: http://freedb.musicbrainz.org:80/~cddb/cddb.cgi). Set
-	to an empty string to disable CDDB lookup completely.
+	CDDB URL (default: http://gnudb.gnudb.org:80/~cddb/cddb.cgi). Uses HTTP
+	if prefixed with "http://", otherwise CDDBP. Set to an empty string to
+	disable CDDB lookup completely.
 
 input.\*.priority
 	Sets the priority of the input plugin. If multiple plugins can play a
