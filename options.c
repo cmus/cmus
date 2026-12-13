@@ -1965,7 +1965,10 @@ void options_exit(void)
 	}
 	fprintf(f, "\n");
 
-	fclose(f);
+	if (fclose(f) != 0) {
+		warn_errno("closing %s", filename_tmp);
+		return;
+	}
 
 	snprintf(filename, sizeof(filename), "%s/autosave", cmus_config_dir);
 	i = rename(filename_tmp, filename);
@@ -2126,7 +2129,10 @@ void resume_exit(void)
 
 	fprintf(f, "marked-pl %s\n", escape(pl_marked_pl_name()));
 
-	fclose(f);
+	if (fclose(f) != 0) {
+		warn_errno("closing %s", filename_tmp);
+		return;
+	}
 
 	snprintf(filename, sizeof(filename), "%s/resume", cmus_config_dir);
 	rc = rename(filename_tmp, filename);
