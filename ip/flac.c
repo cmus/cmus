@@ -458,11 +458,18 @@ static int flac_seek(struct input_plugin_data *ip_data, double offset)
 	uint64_t sample;
 
 	sample = (uint64_t)(offset * (double)sf_get_rate(ip_data->sf) + 0.5);
+	errno = 0;
 	if (!F(seek_absolute)(priv->dec, sample)) {
+		int save = errno;
+
 		if (F(get_state(priv->dec)) == FLAC__STREAM_DECODER_SEEK_ERROR) {
 			if (!F(flush)(priv->dec))
 				d_print("failed to flush\n");
 		}
+		/* errno is only set if read_cb or seek_cb failed */
+		if (!save)
+			return -IP_ERROR_INTERNAL;
+		errno = save;
 		return -IP_ERROR_ERRNO;
 	}
 	return 0;
