@@ -93,10 +93,10 @@ check_xopen()
 		msg_result no
 		return 0
 	fi
-	if try_compile "$xopen_code" -Werror-implicit-function-declaration -D_DEFAULT_SOURCE -D_XOPEN_SOURCE=700
+	if try_compile "$xopen_code" -Werror-implicit-function-declaration -D_DEFAULT_SOURCE -D_XOPEN_SOURCE=600
 	then
 		msg_result yes
-		XOPEN_CFLAGS="-D_DEFAULT_SOURCE -D_XOPEN_SOURCE=700"
+		XOPEN_CFLAGS="-D_DEFAULT_SOURCE -D_XOPEN_SOURCE=600"
 		EXTRA_CFLAGS="$EXTRA_CFLAGS $XOPEN_CFLAGS"
 		return 0
 	fi
