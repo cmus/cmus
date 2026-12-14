@@ -1866,6 +1866,7 @@ int source_file(const char *filename)
 
 void options_load(void)
 {
+	struct cmus_opt *opt;
 	char filename[512];
 	int i;
 
@@ -1899,6 +1900,17 @@ void options_load(void)
 		option_set(str_defaults[FMT_TRACKWIN_ALBUM].name, str_defaults[FMT_TRACKWIN_ALBUM].value);
 		option_set(str_defaults[FMT_TRACKWIN].name, str_defaults[FMT_TRACKWIN].value);
 		option_set(str_defaults[FMT_TRACKWIN_VA].name, str_defaults[FMT_TRACKWIN_VA].value);
+	}
+
+	/* replace the old cddb_url with new one if upgrading past PR #1552 with it set to the default */
+	opt = option_find_silent("input.cdio.cddb_url");
+	if (opt) {
+		char buf[OPTION_MAX_SIZE];
+
+		buf[0] = 0;
+		opt->get(opt->data, buf, OPTION_MAX_SIZE);
+		if (strcmp(buf, "freedb.freedb.org:8880") == 0)
+			opt->set(opt->data, "http://gnudb.gnudb.org:80/~cddb/cddb.cgi");
 	}
 
 	/* load optional static config */
