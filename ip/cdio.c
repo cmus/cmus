@@ -55,7 +55,14 @@
 #endif
 
 #ifdef HAVE_CDDB
+#define CDDB_URL_DEFAULT "http://gnudb.gnudb.org:80/~cddb/cddb.cgi"
+
 static char *cddb_url = NULL;
+
+static const char *get_cddb_url(void)
+{
+	return cddb_url ? cddb_url : CDDB_URL_DEFAULT;
+}
 #endif
 
 static struct {
@@ -313,7 +320,7 @@ static void setup_cddb_conn(cddb_conn_t *cddb_conn)
 	const char *proxy;
 	int use_http;
 
-	parse_cddb_url(cddb_url, &http_uri, &use_http);
+	parse_cddb_url(get_cddb_url(), &http_uri, &use_http);
 
 	proxy = getenv("http_proxy");
 	if (proxy && http_parse_uri(proxy, &http_proxy_uri) == 0) {
@@ -412,7 +419,7 @@ static int libcdio_read_comments(struct input_plugin_data *ip_data, struct keyva
 #endif
 
 #ifdef HAVE_CDDB
-	if (!track_comments_found && cddb_url && cddb_url[0]) {
+	if (!track_comments_found && get_cddb_url()[0]) {
 		cddb_track_t *cddb_track;
 		track_t i_tracks = cdio_get_num_tracks(priv->cdio);
 		track_t i_first_track = cdio_get_first_track_num(priv->cdio);
@@ -519,9 +526,7 @@ static int libcdio_set_cddb_url(const char *val)
 
 static int libcdio_get_cddb_url(char **val)
 {
-	if (!cddb_url)
-		cddb_url = xstrdup("http://gnudb.gnudb.org:80/~cddb/cddb.cgi");
-	*val = xstrdup(cddb_url);
+	*val = xstrdup(get_cddb_url());
 	return 0;
 }
 #endif
