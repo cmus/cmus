@@ -1252,6 +1252,10 @@ shuffle (off) [off, tracks, albums]
 	Filters and *aaa_mode* can be used to limit the items available for play.
 	Note that *shuffle*=`albums` will have no effect with *aaa_mode*=`album`.
 
+skip_cue_files (false)
+	When adding a directory, ignore cue sheets and add the audio files
+	they reference instead. Explicitly added cue sheets are unaffected.
+
 skip_track_info (false)
 	Don't load metadata when adding tracks. Useful when using network file
 	system and having huge amount of files. Tags can be loaded using
