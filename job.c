@@ -327,7 +327,7 @@ static void handle_cue_files(struct ptr_array *files)
 		if (!ents[i] || !is_cue(ents[i]))
 			continue;
 
-    if(skip_cue_files) {
+		if (skip_cue_files) {
 			to_remove[i] = true;
 			continue;
 		}
