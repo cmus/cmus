@@ -98,6 +98,7 @@ int pause_on_output_change = 0;
 int block_key_paste = 1;
 int progress_bar = 1;
 int search_resets_position = 1;
+int skip_cue_files = 0;
 
 int colors[NR_COLORS] = {
 	-1,
@@ -1430,6 +1431,21 @@ static void toggle_search_resets_position(void *data)
 	search_resets_position ^= 1;
 }
 
+static void get_skip_cue_files(void *data, char *buf, size_t size)
+{
+	strscpy(buf, bool_names[skip_cue_files], size);
+}
+
+static void set_skip_cue_files(void *data, const char *buf)
+{
+	parse_bool(buf, &skip_cue_files);
+}
+
+static void toggle_skip_cue_files(void *data)
+{
+	skip_cue_files ^= 1;
+}
+
 /* }}} */
 
 /* special callbacks (id set) {{{ */
@@ -1707,6 +1723,7 @@ static const struct {
 	DT(block_key_paste)
 	DT(progress_bar)
 	DT(search_resets_position)
+	DT(skip_cue_files)
 	{ NULL, NULL, NULL, NULL, 0 }
 };
 

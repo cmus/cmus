@@ -38,6 +38,7 @@
 #include "cue_utils.h"
 #include "pl_env.h"
 #include "misc.h"
+#include "options.h"
 
 #include <string.h>
 #include <unistd.h>
@@ -325,6 +326,11 @@ static void handle_cue_files(struct ptr_array *files)
 	for (i = 0; i < files->count; i++) {
 		if (!ents[i] || !is_cue(ents[i]))
 			continue;
+
+		if (skip_cue_files) {
+			to_remove[i] = true;
+			continue;
+		}
 
 		char **files_in_cue;
 		int n = cue_get_files(ents[i], &files_in_cue);
