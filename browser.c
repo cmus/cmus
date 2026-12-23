@@ -167,6 +167,11 @@ static int do_browser_load(const char *name)
 		if (dir_open(&dir, name))
 			return -1;
 
+		if (chdir(name)) {
+			dir_close(&dir);
+			return -1;
+		}
+
 		free_browser_list();
 		while ((str = dir_read(&dir))) {
 			struct browser_entry *e;
@@ -203,10 +208,6 @@ static int do_browser_load(const char *name)
 			list_add(&e->node, item);
 		}
 		dir_close(&dir);
-
-		/* try to update currect working directory */
-		if (chdir(name))
-			return -1;
 	} else {
 		errno = ENOTDIR;
 		return -1;
