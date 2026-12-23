@@ -526,6 +526,18 @@ static inline void fopt_set_time(struct format_option *fopt, int value, int empt
 	fopt->empty = empty;
 }
 
+static void clear_track_fopts(void)
+{
+	int i;
+
+	for (i = 0; i < NR_TFS; i++) {
+		/* %{?stream} reads the filename even if it is empty */
+		if (track_fopts[i].type == FO_STR)
+			track_fopts[i].fo_str = "";
+		track_fopts[i].empty = 1;
+	}
+}
+
 static void fill_track_fopts_track_info(struct track_info *info)
 {
 	char *filename;
@@ -630,8 +642,11 @@ static void fill_track_fopts_artist(struct artist *artist)
 
 const struct format_option *get_global_fopts(void)
 {
+	/* the strings of the last printed track might be freed already */
 	if (player_info.ti)
 		fill_track_fopts_track_info(player_info.ti);
+	else
+		clear_track_fopts();
 
 	static const char *status_strs[] = { ".", ">", "|" };
 	static const char *cont_strs[] = { " ", "C" };
