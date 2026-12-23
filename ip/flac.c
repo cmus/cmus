@@ -426,13 +426,15 @@ static int flac_read(struct input_plugin_data *ip_data, char *buffer, int count)
 		BUG_ON(avail < 0);
 		if (avail > 0)
 			break;
+		errno = 0;
 		FLAC__bool internal_error = !F(process_single)(priv->dec);
 		FLAC__StreamDecoderState state = F(get_state)(priv->dec);
 		if (state == E(END_OF_STREAM))
 			return 0;
 		if (state == E(ABORTED) || state == E(OGG_ERROR) || internal_error) {
 			d_print("process_single failed\n");
-			return -1;
+			/* errno is only set if read_cb failed */
+			return errno ? -IP_ERROR_ERRNO : -IP_ERROR_FILE_FORMAT;
 		}
 	}
 	if (count > avail)
