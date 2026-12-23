@@ -93,7 +93,7 @@ void shuffle_insert(struct rb_root *root, struct shuffle_info *previous, struct 
 }
 
 struct shuffle_info *shuffle_list_get_next(struct rb_root *root, struct shuffle_info *cur,
-		int (*filter_callback)(const struct album *))
+		int (*filter_callback)(struct shuffle_info *))
 {
 	struct rb_node *node;
 
@@ -108,7 +108,7 @@ again:
 	while (node) {
 		struct shuffle_info *track = tree_node_to_shuffle_info(node);
 
-		if (filter_callback == NULL || filter_callback(track->album))
+		if (filter_callback == NULL || filter_callback(track))
 			return track;
 		node = rb_next(node);
 	}
@@ -122,7 +122,7 @@ again:
 }
 
 struct shuffle_info *shuffle_list_get_prev(struct rb_root *root, struct shuffle_info *cur,
-		int (*filter_callback)(const struct album *))
+		int (*filter_callback)(struct shuffle_info *))
 {
 	struct rb_node *node;
 
@@ -137,7 +137,7 @@ again:
 	while (node) {
 		struct shuffle_info *track = tree_node_to_shuffle_info(node);
 
-		if (filter_callback == NULL || filter_callback(track->album))
+		if (filter_callback == NULL || filter_callback(track))
 			return track;
 		node = rb_prev(node);
 	}
@@ -151,7 +151,7 @@ again:
 }
 
 struct simple_track *simple_list_get_next(struct list_head *head, struct simple_track *cur,
-		int (*filter_callback)(const struct album *), bool allow_repeat)
+		int (*filter_callback)(struct shuffle_info *), bool allow_repeat)
 {
 	struct list_head *item;
 
@@ -166,7 +166,7 @@ again:
 	while (item != head) {
 		struct simple_track *track = to_simple_track(item);
 
-		if (filter_callback == NULL || filter_callback(((struct tree_track *)track)->album))
+		if (filter_callback == NULL || filter_callback(&track->shuffle_info))
 			return track;
 		item = item->next;
 	}
@@ -177,7 +177,7 @@ again:
 }
 
 struct simple_track *simple_list_get_prev(struct list_head *head, struct simple_track *cur,
-		int (*filter_callback)(const struct album *), bool allow_repeat)
+		int (*filter_callback)(struct shuffle_info *), bool allow_repeat)
 {
 	struct list_head *item;
 
@@ -192,7 +192,7 @@ again:
 	while (item != head) {
 		struct simple_track *track = to_simple_track(item);
 
-		if (filter_callback == NULL || filter_callback(((struct tree_track *)track)->album))
+		if (filter_callback == NULL || filter_callback(&track->shuffle_info))
 			return track;
 		item = item->prev;
 	}
@@ -327,17 +327,16 @@ static int compare_rand(const struct rb_node *a, const struct rb_node *b)
 	return 0;
 }
 
-static void shuffle_info_init(struct shuffle_info *info, struct album *album)
+static void shuffle_info_init(struct shuffle_info *info)
 {
 	info->rand = rand() / ((double) RAND_MAX + 1);
-	info->album = album;
 }
 
-void shuffle_list_add(struct shuffle_info *track, struct rb_root *tree_root, struct album *album)
+void shuffle_list_add(struct shuffle_info *track, struct rb_root *tree_root)
 {
 	struct rb_node **new = &(tree_root->rb_node), *parent = NULL;
 
-	shuffle_info_init(track, album);
+	shuffle_info_init(track);
 
 	/* try to locate track in tree */
 	while (*new) {
@@ -350,7 +349,7 @@ void shuffle_list_add(struct shuffle_info *track, struct rb_root *tree_root, str
 			new = &((*new)->rb_right);
 		else {
 			/* very unlikely, try again! */
-			shuffle_list_add(track, tree_root, album);
+			shuffle_list_add(track, tree_root);
 			return;
 		}
 	}
@@ -366,9 +365,8 @@ void shuffle_list_reshuffle(struct rb_root *tree_root)
 
 	rb_for_each_safe(node, tmp, tree_root) {
 		struct shuffle_info *track = tree_node_to_shuffle_info(node);
-		struct album *album = track->album;
 		rb_erase(node, tree_root);
-		shuffle_list_add(track, &tmptree, album);
+		shuffle_list_add(track, &tmptree);
 	}
 
 	tree_root->rb_node = tmptree.rb_node;

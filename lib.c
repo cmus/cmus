@@ -76,12 +76,12 @@ static void all_wins_changed(void)
 
 static void shuffle_add(struct tree_track *track)
 {
-	shuffle_list_add(&track->simple_track.shuffle_info, &lib_shuffle_root, track->album);
+	shuffle_list_add(&track->simple_track.shuffle_info, &lib_shuffle_root);
 }
 
 static void album_shuffle_list_add(struct album *album)
 {
-	shuffle_list_add(&album->shuffle_info, &lib_album_shuffle_root, album);
+	shuffle_list_add(&album->shuffle_info, &lib_album_shuffle_root);
 }
 
 static void album_shuffle_list_remove(struct album *album)
@@ -263,6 +263,16 @@ static struct tree_track *normal_get_last(void)
 	return artist_last_track(to_artist(rb_last(&lib_artist_root)));
 }
 
+static struct tree_track *shuffle_info_to_tree_track(struct shuffle_info *info)
+{
+	return (struct tree_track *)shuffle_info_to_simple_track(info);
+}
+
+static struct album *shuffle_info_to_album(struct shuffle_info *info)
+{
+	return container_of(info, struct album, shuffle_info);
+}
+
 static int aaa_mode_filter(const struct album *album)
 {
 	if (aaa_mode == AAA_MODE_ALBUM)
@@ -275,9 +285,19 @@ static int aaa_mode_filter(const struct album *album)
 	return 1;
 }
 
-static int cur_album_filter(const struct album *album)
+static int aaa_mode_track_filter(struct shuffle_info *info)
 {
-	return CUR_ALBUM == album;
+	return aaa_mode_filter(shuffle_info_to_tree_track(info)->album);
+}
+
+static int aaa_mode_album_filter(struct shuffle_info *info)
+{
+	return aaa_mode_filter(shuffle_info_to_album(info));
+}
+
+static int cur_album_filter(struct shuffle_info *info)
+{
+	return CUR_ALBUM == shuffle_info_to_tree_track(info)->album;
 }
 
 /* set next/prev (tree) {{{ */
@@ -378,13 +398,9 @@ static struct tree_track *normal_get_prev(enum aaa_mode aaa, bool allow_repeat, 
 
 static struct tree_track *shuffle_album_get_next(void)
 {
-	struct shuffle_info *shuffle_info = NULL;
-	struct album *album;
+	struct album *album = (struct album *)shuffle_list_get_next(&lib_album_shuffle_root,
+			lib_cur_shuffle_info(), aaa_mode_album_filter);
 
-	if (lib_cur_track != NULL)
-		shuffle_info = &lib_cur_track->album->shuffle_info;
-	album = (struct album *)shuffle_list_get_next(&lib_album_shuffle_root,
-			shuffle_info, aaa_mode_filter);
 	if (album != NULL)
 		return album_first_track(album);
 	return NULL;
@@ -392,13 +408,9 @@ static struct tree_track *shuffle_album_get_next(void)
 
 static struct tree_track *shuffle_album_get_prev(void)
 {
-	struct shuffle_info *shuffle_info = NULL;
-	struct album *album;
+	struct album *album = (struct album *)shuffle_list_get_prev(&lib_album_shuffle_root,
+			lib_cur_shuffle_info(), aaa_mode_album_filter);
 
-	if (lib_cur_track != NULL)
-		shuffle_info = &lib_cur_track->album->shuffle_info;
-	album = (struct album *)shuffle_list_get_prev(&lib_album_shuffle_root,
-			shuffle_info, aaa_mode_filter);
 	if (album != NULL)
 		return album_last_track(album);
 	return NULL;
@@ -444,8 +456,16 @@ void lib_reshuffle(void)
 	}
 }
 
-void lib_sort_artists(void) {
-	tree_sort_artists(album_shuffle_list_add, album_shuffle_list_remove);
+/* position of the current track in the shuffle list which is in use */
+struct shuffle_info *lib_cur_shuffle_info(void)
+{
+	if (!lib_cur_track)
+		return NULL;
+	if (shuffle == SHUFFLE_TRACKS)
+		return &lib_cur_track->simple_track.shuffle_info;
+	if (shuffle == SHUFFLE_ALBUMS)
+		return &CUR_ALBUM->shuffle_info;
+	return NULL;
 }
 
 static void free_lib_track(struct editable *e, struct list_head *item)
@@ -501,7 +521,7 @@ struct track_info *lib_goto_next(void)
 	}
 	if (shuffle == SHUFFLE_TRACKS) {
 		track = (struct tree_track *)shuffle_list_get_next(&lib_shuffle_root,
-				(struct shuffle_info *)lib_cur_track, aaa_mode_filter);
+				lib_cur_shuffle_info(), aaa_mode_track_filter);
 	} else if (shuffle == SHUFFLE_ALBUMS) {
 		if (play_sorted)
 			track = (struct tree_track *)simple_list_get_next(&lib_editable.head,
@@ -515,7 +535,7 @@ struct track_info *lib_goto_next(void)
 		}
 	} else if (play_sorted) {
 		track = (struct tree_track *)simple_list_get_next(&lib_editable.head,
-				(struct simple_track *)lib_cur_track, aaa_mode_filter, true);
+				(struct simple_track *)lib_cur_track, aaa_mode_track_filter, true);
 	} else {
 		track = normal_get_next(aaa_mode, true, false);
 	}
@@ -532,7 +552,7 @@ struct track_info *lib_goto_prev(void)
 	}
 	if (shuffle == SHUFFLE_TRACKS) {
 		track = (struct tree_track *)shuffle_list_get_prev(&lib_shuffle_root,
-				(struct shuffle_info *)lib_cur_track, aaa_mode_filter);
+				lib_cur_shuffle_info(), aaa_mode_track_filter);
 	} else if (shuffle == SHUFFLE_ALBUMS) {
 		if (play_sorted)
 			track = (struct tree_track *)simple_list_get_prev(&lib_editable.head,
@@ -546,7 +566,7 @@ struct track_info *lib_goto_prev(void)
 		}
 	} else if (play_sorted) {
 		track = (struct tree_track *)simple_list_get_prev(&lib_editable.head,
-				(struct simple_track *)lib_cur_track, aaa_mode_filter, true);
+				(struct simple_track *)lib_cur_track, aaa_mode_track_filter, true);
 	} else {
 		track = normal_get_prev(aaa_mode, true, false);
 	}
@@ -570,7 +590,7 @@ struct track_info *lib_goto_next_album(void)
 	} else if (play_sorted) {
 		track = sorted_album_last_track(lib_cur_track);
 		track = (struct tree_track *)simple_list_get_next(&lib_editable.head,
-				(struct simple_track *)track, aaa_mode_filter, true);
+				(struct simple_track *)track, aaa_mode_track_filter, true);
 	} else {
 		track = normal_get_next(aaa_mode, true, true);
 	}
@@ -597,7 +617,7 @@ struct track_info *lib_goto_prev_album(void)
 	} else if (play_sorted) {
 		track = sorted_album_first_track(lib_cur_track);
 		track = (struct tree_track *)simple_list_get_prev(&lib_editable.head,
-				(struct simple_track *)track, aaa_mode_filter, true);
+				(struct simple_track *)track, aaa_mode_track_filter, true);
 		track = sorted_album_first_track(track);
 	} else {
 		track = normal_get_prev(aaa_mode, true, true);

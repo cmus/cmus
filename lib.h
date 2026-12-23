@@ -122,7 +122,7 @@ void lib_set_add_filter(struct expr *expr);
 int lib_remove(struct track_info *ti);
 void lib_clear_store(void);
 void lib_reshuffle(void);
-void lib_sort_artists(void);
+struct shuffle_info *lib_cur_shuffle_info(void);
 void lib_set_view(int view);
 int lib_for_each(int (*cb)(void *data, struct track_info *ti), void *data,
 		void *opaque);
@@ -138,7 +138,7 @@ struct tree_track *tree_get_selected(void);
 struct track_info *tree_activate_selected(void);
 const char *tree_artist_name(const struct track_info* ti);
 const char *tree_album_name(const struct track_info* ti);
-void tree_sort_artists(void (*add_album_cb)(struct album *), void (*remove_album_cb)(struct album *));
+void tree_sort_artists(void);
 void tree_add_track(struct tree_track *track, void (*add_album_cb)(struct album *));
 void tree_remove(struct tree_track *track, void (*remove_album_cb)(struct album *));
 void tree_remove_sel(void);
