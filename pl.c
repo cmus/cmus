@@ -183,6 +183,8 @@ static void pl_free_track(struct editable *e, struct list_head *item)
 
 	if (track == pl->cur_track)
 		pl->cur_track = NULL;
+	if (track == pl_playing_track)
+		pl_playing_track = NULL;
 
 	rb_erase(&shuffle_info->tree_node, &pl->shuffle_root);
 	track_info_unref(track->info);
@@ -547,8 +549,6 @@ static void pl_clear_pl(struct playlist *pl)
 {
 	if (pl == pl_visible && pl_cursor_in_track_window)
 		pl_win_next();
-	if (pl == pl_playing)
-		pl_playing_track = NULL;
 	editable_clear(&pl->editable);
 	pl_cancel_add_jobs(pl);
 }
@@ -600,8 +600,6 @@ static void pl_delete_selected_track(void)
 {
 	/* pl_cursor_in_track_window == true */
 
-	if (pl_get_selected_track() == pl_playing_track)
-		pl_playing_track = NULL;
 	editable_remove_sel(&pl_visible->editable);
 	if (pl_empty(pl_visible))
 		pl_win_next();
