@@ -926,12 +926,28 @@ static void remove_artist(struct artist *artist)
 	rb_erase(&artist->tree_node, &lib_artist_root);
 }
 
-void tree_add_track(struct tree_track *track,
-		void (*add_album_cb)(struct album *))
+/* a track is listed at most once under each artist */
+struct tree_track *tree_find_in_artist(struct tree_track *track, const struct artist *artist)
+{
+	struct tree_track *t;
+
+	for (t = track->primary; t; t = t->next) {
+		if (t->album->artist == artist)
+			return t;
+	}
+	return NULL;
+}
+
+/*
+ * The artist is taken from the tags if artist_name is NULL.
+ *
+ * Returns false if the track is already listed under this artist.
+ */
+bool tree_add_track(struct tree_track *track, const char *artist_name,
+		const char *artistsort_name, void (*add_album_cb)(struct album *))
 {
 	const struct track_info *ti = tree_track_info(track);
-	const char *album_name, *artist_name, *artistsort_name = NULL;
-	const char *albumsort_name = NULL;
+	const char *album_name, *albumsort_name = NULL;
 	struct artist *artist, *new_artist;
 	struct album *album, *new_album;
 	int date;
@@ -946,9 +962,11 @@ void tree_add_track(struct tree_track *track,
 		album_name = "<Stream>";
 	} else {
 		album_name	= tree_album_name(ti);
-		artist_name	= tree_artist_name(ti);
-		artistsort_name	= ti->artistsort;
 		albumsort_name	= ti->albumsort;
+		if (!artist_name) {
+			artist_name	= tree_artist_name(ti);
+			artistsort_name	= ti->artistsort;
+		}
 
 		is_va_compilation = ti->is_va_compilation;
 	}
@@ -957,6 +975,10 @@ void tree_add_track(struct tree_track *track,
 	album = NULL;
 
 	artist = find_artist(new_artist);
+	if (artist && track->primary != track && tree_find_in_artist(track, artist)) {
+		artist_free(new_artist);
+		return false;
+	}
 	if (artist) {
 		artist_free(new_artist);
 		new_album = album_new(artist, album_name, albumsort_name, date);
@@ -1034,6 +1056,7 @@ void tree_add_track(struct tree_track *track,
 
 	if (track_visible(track))
 		window_changed(lib_track_win);
+	return true;
 }
 
 static void remove_sel_artist(struct artist *artist)
@@ -1047,7 +1070,7 @@ static void remove_sel_artist(struct artist *artist)
 		rb_for_each_safe(t_node, t_tmp, &album->track_root) {
 			struct tree_track *track = to_tree_track(t_node);
 
-			editable_remove_track(&lib_editable, (struct simple_track *)track);
+			editable_remove_track(&lib_editable, &track->primary->simple_track);
 		}
 		/* all tracks removed => album removed
 		 * if the last album was removed then the artist was removed too
@@ -1062,7 +1085,7 @@ static void remove_sel_album(struct album *album)
 	rb_for_each_safe(node, tmp, &album->track_root) {
 		struct tree_track *track = to_tree_track(node);
 
-		editable_remove_track(&lib_editable, (struct simple_track *)track);
+		editable_remove_track(&lib_editable, &track->primary->simple_track);
 	}
 }
 
@@ -1087,7 +1110,7 @@ static void track_win_remove_sel(void)
 	if (window_get_sel(lib_track_win, &sel)) {
 		track = iter_to_tree_track(&sel);
 		BUG_ON(track == NULL);
-		editable_remove_track(&lib_editable, (struct simple_track *)track);
+		editable_remove_track(&lib_editable, &track->primary->simple_track);
 	}
 }
 

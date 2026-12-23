@@ -170,6 +170,7 @@ extern int scroll_offset;
 extern int rewind_offset;
 extern int skip_track_info;
 extern int ignore_duplicates;
+extern char *albumartist_separators;
 extern int mouse;
 extern int mpris;
 extern int time_show_leading_zero;

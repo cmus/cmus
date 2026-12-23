@@ -45,6 +45,7 @@
 #include "config/curses.h"
 #endif
 
+#include <ctype.h>
 #include <stdio.h>
 #include <errno.h>
 #include <strings.h>
@@ -81,6 +82,7 @@ int scroll_offset = 2;
 int rewind_offset = 5;
 int skip_track_info = 0;
 int ignore_duplicates = 0;
+char *albumartist_separators = NULL;
 int auto_expand_albums_follow = 1;
 int auto_expand_albums_search = 1;
 int auto_expand_albums_selcur = 1;
@@ -1254,6 +1256,29 @@ static void toggle_ignore_duplicates(void *data)
 	ignore_duplicates ^= 1;
 }
 
+static void get_albumartist_separators(void *data, char *buf, size_t size)
+{
+	strscpy(buf, albumartist_separators, size);
+}
+
+static void set_albumartist_separators(void *data, const char *buf)
+{
+	int i;
+
+	/* anything else could split words or UTF-8 characters */
+	for (i = 0; buf[i]; i++) {
+		if (!isascii((unsigned char)buf[i]) || !ispunct((unsigned char)buf[i])) {
+			error_msg("separators must be ASCII punctuation characters");
+			return;
+		}
+	}
+	if (strcmp(buf, albumartist_separators) == 0)
+		return;
+	free(albumartist_separators);
+	albumartist_separators = xstrdup(buf);
+	lib_rebuild();
+}
+
 void update_mouse(void)
 {
 	if (mouse) {
@@ -1694,6 +1719,7 @@ static const struct {
 	DT(wrap_search)
 	DT(skip_track_info)
 	DT(ignore_duplicates)
+	DN(albumartist_separators)
 	DT(mouse)
 	DT(mpris)
 	DT(time_show_leading_zero)
@@ -1829,6 +1855,7 @@ void options_add(void)
 
 	memcpy(default_colors, colors, sizeof(colors));
 	memcpy(default_attrs, attrs, sizeof(attrs));
+	albumartist_separators = xstrdup("");
 
 	for (i = 0; simple_options[i].name; i++)
 		option_add(simple_options[i].name, NULL, simple_options[i].get,

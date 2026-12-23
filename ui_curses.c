@@ -1126,7 +1126,7 @@ static void update_editable_window(struct editable *e, const char *title, const 
 
 static void update_sorted_window(void)
 {
-	current_track = (struct simple_track *)lib_cur_track;
+	current_track = (struct simple_track *)tree_track_primary(lib_cur_track);
 	update_editable_window(&lib_editable, "Library", NULL);
 }
 
