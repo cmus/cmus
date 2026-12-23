@@ -1639,31 +1639,21 @@ static void cmd_win_activate(char *arg)
 	struct rb_root *shuffle_root = NULL;
 
 	if (cur_view == TREE_VIEW || cur_view == SORTED_VIEW) {
-		if (shuffle == SHUFFLE_TRACKS) {
-			if (lib_cur_track)
-				previous = &lib_cur_track->simple_track.shuffle_info;
+		previous = lib_cur_shuffle_info();
+		if (shuffle == SHUFFLE_TRACKS)
 			shuffle_root = &lib_shuffle_root;
-		} else if (shuffle == SHUFFLE_ALBUMS) {
-			if (lib_cur_track)
-				previous = &lib_cur_track->album->shuffle_info;
+		else if (shuffle == SHUFFLE_ALBUMS)
 			shuffle_root = &lib_album_shuffle_root;
-		}
 	}
 
 	switch (cur_view) {
 	case TREE_VIEW:
 		info = tree_activate_selected();
-		if (shuffle == SHUFFLE_TRACKS)
-			next = &lib_cur_track->simple_track.shuffle_info;
-		else if (shuffle == SHUFFLE_ALBUMS)
-			next = &lib_cur_track->album->shuffle_info;
+		next = lib_cur_shuffle_info();
 		break;
 	case SORTED_VIEW:
 		info = sorted_activate_selected();
-		if (shuffle == SHUFFLE_TRACKS)
-			next = &lib_cur_track->simple_track.shuffle_info;
-		else if (shuffle == SHUFFLE_ALBUMS)
-			next = &lib_cur_track->album->shuffle_info;
+		next = lib_cur_shuffle_info();
 		break;
 	case PLAYLIST_VIEW:
 		info = pl_play_selected_row();
@@ -1682,7 +1672,7 @@ static void cmd_win_activate(char *arg)
 	}
 
 	if (info) {
-		if (shuffle && next)
+		if (next)
 			shuffle_insert(shuffle_root, previous, next);
 		/* update lib/pl mode */
 		if (cur_view < 2)

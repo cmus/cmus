@@ -48,6 +48,9 @@ static int remove_from_hash = 1;
 static struct expr *live_filter_expr = NULL;
 static struct track_info *cur_track_ti = NULL;
 static struct track_info *sel_track_ti = NULL;
+/* which tree_track to restore, not reliable if the separators changed */
+static int cur_track_nr = 0;
+static int sel_track_nr = 0;
 
 const char *artist_sort_name(const struct artist *a)
 {
@@ -76,12 +79,12 @@ static void all_wins_changed(void)
 
 static void shuffle_add(struct tree_track *track)
 {
-	shuffle_list_add(&track->simple_track.shuffle_info, &lib_shuffle_root, track->album);
+	shuffle_list_add(&track->simple_track.shuffle_info, &lib_shuffle_root);
 }
 
 static void album_shuffle_list_add(struct album *album)
 {
-	shuffle_list_add(&album->shuffle_info, &lib_album_shuffle_root, album);
+	shuffle_list_add(&album->shuffle_info, &lib_album_shuffle_root);
 }
 
 static void album_shuffle_list_remove(struct album *album)
@@ -89,17 +92,121 @@ static void album_shuffle_list_remove(struct album *album)
 	rb_erase(&album->shuffle_info.tree_node, &lib_album_shuffle_root);
 }
 
-static void views_add_track(struct track_info *ti)
+static struct tree_track *tree_track_new(struct track_info *ti)
 {
 	struct tree_track *track = xnew(struct tree_track, 1);
 
 	/* NOTE: does not ref ti */
 	simple_track_init((struct simple_track *)track, ti);
+	track->primary = track;
+	track->next = NULL;
+	return track;
+}
+
+/*
+ * Get the next non-empty name from a list separated by albumartist_separators.
+ *
+ * Returns NULL at the end of the list. The caller must free the name.
+ */
+static char *next_artist(const char **list)
+{
+	while (**list) {
+		const char *name = *list;
+		size_t len = strcspn(name, albumartist_separators);
+
+		*list += len;
+		if (**list)
+			(*list)++;
+
+		while (len && name[len - 1] == ' ')
+			len--;
+		while (len && *name == ' ') {
+			name++;
+			len--;
+		}
+		if (len)
+			return xstrndup(name, len);
+	}
+	return NULL;
+}
+
+static int count_artists(const char *list)
+{
+	char *name;
+	int count = 0;
+
+	while ((name = next_artist(&list))) {
+		free(name);
+		count++;
+	}
+	return count;
+}
+
+static bool has_artist_list(const struct track_info *ti)
+{
+	return ti->albumartist && strpbrk(ti->albumartist, albumartist_separators) &&
+		!ti->is_va_compilation && !is_http_url(ti->filename) &&
+		count_artists(ti->albumartist) > 0;
+}
+
+/* add the track to the tree under each of its artists */
+static void tree_add_all(struct tree_track *track)
+{
+	const struct track_info *ti = tree_track_info(track);
+	const char *names = ti->albumartist, *sort_names = ti->artistsort;
+	struct tree_track *last = NULL;
+	char *name;
+
+	if (!has_artist_list(ti)) {
+		tree_add_track(track, NULL, NULL, album_shuffle_list_add);
+		return;
+	}
+
+	/* "Last, First" is one artist, not a list */
+	if (sort_names && (strchr(albumartist_separators, ',') ||
+				count_artists(sort_names) != count_artists(names)))
+		sort_names = NULL;
+
+	while ((name = next_artist(&names))) {
+		char *sort_name = sort_names ? next_artist(&sort_names) : NULL;
+		struct tree_track *t = track;
+
+		if (last) {
+			t = tree_track_new(track->simple_track.info);
+			t->primary = track;
+		}
+		if (tree_add_track(t, name, sort_name, album_shuffle_list_add)) {
+			if (last)
+				last->next = t;
+			last = t;
+		} else {
+			free(t);
+		}
+		free(name);
+		free(sort_name);
+	}
+}
+
+static void tree_remove_all(struct tree_track *track)
+{
+	struct tree_track *t;
+
+	while ((t = track->next)) {
+		track->next = t->next;
+		tree_remove(t, album_shuffle_list_remove);
+		free(t);
+	}
+	tree_remove(track, album_shuffle_list_remove);
+}
+
+static void views_add_track(struct track_info *ti)
+{
+	struct tree_track *track = tree_track_new(ti);
 
 	/* both the hash table and views have refs */
 	track_info_ref(ti);
 
-	tree_add_track(track, album_shuffle_list_add);
+	tree_add_all(track);
 	shuffle_add(track);
 	editable_add(&lib_editable, (struct simple_track *)track);
 }
@@ -181,7 +288,11 @@ static bool track_exists(struct track_info *ti)
 	if (!ti->collkey_title)
 		return false;
 
-	char *artist_collkey_name = u_strcasecoll_key(tree_artist_name(ti));
+	const char *names = ti->albumartist;
+	char *artist_name = has_artist_list(ti) ?
+		next_artist(&names) : xstrdup(tree_artist_name(ti));
+	char *artist_collkey_name = u_strcasecoll_key(artist_name);
+	free(artist_name);
 	rb_for_each_entry(artist, node, &lib_artist_root, tree_node) {
 		if (strcmp(artist->collkey_name, artist_collkey_name) == 0)
 			break;
@@ -203,7 +314,9 @@ static bool track_exists(struct track_info *ti)
 
 	rb_for_each_entry(track, node, &album->track_root, tree_node) {
 		struct track_info *iter_ti = tree_track_info(track);
-		if (iter_ti->tracknumber == ti->tracknumber
+		/* do not take "B" for a duplicate of "A; B" */
+		if (track->primary == track
+				&& iter_ti->tracknumber == ti->tracknumber
 				&& iter_ti->discnumber == ti->discnumber
 				&& iter_ti->collkey_title && strcmp(iter_ti->collkey_title, ti->collkey_title) == 0)
 			return true;
@@ -263,6 +376,36 @@ static struct tree_track *normal_get_last(void)
 	return artist_last_track(to_artist(rb_last(&lib_artist_root)));
 }
 
+static struct tree_track *shuffle_info_to_tree_track(struct shuffle_info *info)
+{
+	return (struct tree_track *)shuffle_info_to_simple_track(info);
+}
+
+static struct album *shuffle_info_to_album(struct shuffle_info *info)
+{
+	return container_of(info, struct album, shuffle_info);
+}
+
+static struct tree_track *find_in_album(struct tree_track *track, const struct album *album)
+{
+	struct tree_track *t = tree_find_in_artist(track, album->artist);
+
+	return t && t->album == album ? t : NULL;
+}
+
+/*
+ * The sorted view and the shuffle list only know the primary. Stay with the
+ * current artist if the track is also listed there.
+ */
+static struct tree_track *prefer_cur_artist(struct tree_track *track)
+{
+	struct tree_track *t = NULL;
+
+	if (track && lib_cur_track)
+		t = tree_find_in_artist(track, CUR_ARTIST);
+	return t ? t : track;
+}
+
 static int aaa_mode_filter(const struct album *album)
 {
 	if (aaa_mode == AAA_MODE_ALBUM)
@@ -275,9 +418,19 @@ static int aaa_mode_filter(const struct album *album)
 	return 1;
 }
 
-static int cur_album_filter(const struct album *album)
+static int aaa_mode_track_filter(struct shuffle_info *info)
 {
-	return CUR_ALBUM == album;
+	return aaa_mode_filter(prefer_cur_artist(shuffle_info_to_tree_track(info))->album);
+}
+
+static int aaa_mode_album_filter(struct shuffle_info *info)
+{
+	return aaa_mode_filter(shuffle_info_to_album(info));
+}
+
+static int cur_album_filter(struct shuffle_info *info)
+{
+	return CUR_ALBUM == prefer_cur_artist(shuffle_info_to_tree_track(info))->album;
 }
 
 /* set next/prev (tree) {{{ */
@@ -378,13 +531,9 @@ static struct tree_track *normal_get_prev(enum aaa_mode aaa, bool allow_repeat, 
 
 static struct tree_track *shuffle_album_get_next(void)
 {
-	struct shuffle_info *shuffle_info = NULL;
-	struct album *album;
+	struct album *album = (struct album *)shuffle_list_get_next(&lib_album_shuffle_root,
+			lib_cur_shuffle_info(), aaa_mode_album_filter);
 
-	if (lib_cur_track != NULL)
-		shuffle_info = &lib_cur_track->album->shuffle_info;
-	album = (struct album *)shuffle_list_get_next(&lib_album_shuffle_root,
-			shuffle_info, aaa_mode_filter);
 	if (album != NULL)
 		return album_first_track(album);
 	return NULL;
@@ -392,43 +541,63 @@ static struct tree_track *shuffle_album_get_next(void)
 
 static struct tree_track *shuffle_album_get_prev(void)
 {
-	struct shuffle_info *shuffle_info = NULL;
-	struct album *album;
+	struct album *album = (struct album *)shuffle_list_get_prev(&lib_album_shuffle_root,
+			lib_cur_shuffle_info(), aaa_mode_album_filter);
 
-	if (lib_cur_track != NULL)
-		shuffle_info = &lib_cur_track->album->shuffle_info;
-	album = (struct album *)shuffle_list_get_prev(&lib_album_shuffle_root,
-			shuffle_info, aaa_mode_filter);
 	if (album != NULL)
 		return album_last_track(album);
 	return NULL;
 }
 
+static struct tree_track *sorted_get_next(struct tree_track *track,
+		int (*filter_callback)(struct shuffle_info *), bool allow_repeat)
+{
+	struct simple_track *next = simple_list_get_next(&lib_editable.head,
+			(struct simple_track *)tree_track_primary(track),
+			filter_callback, allow_repeat);
+
+	return prefer_cur_artist((struct tree_track *)next);
+}
+
+static struct tree_track *sorted_get_prev(struct tree_track *track,
+		int (*filter_callback)(struct shuffle_info *), bool allow_repeat)
+{
+	struct simple_track *prev = simple_list_get_prev(&lib_editable.head,
+			(struct simple_track *)tree_track_primary(track),
+			filter_callback, allow_repeat);
+
+	return prefer_cur_artist((struct tree_track *)prev);
+}
+
 static struct tree_track *sorted_album_first_track(struct tree_track *track)
 {
-	struct tree_track *prev = track;
+	struct tree_track *prev = tree_track_primary(track);
+	struct tree_track *t;
 
 	while (true) {
 		prev = (struct tree_track *)simple_list_get_prev(&lib_editable.head,
 			   (struct simple_track *)prev, NULL, false);
 		if (prev == NULL)
 			return track;
-		if (prev->album == track->album)
-			track = prev;
+		t = find_in_album(prev, track->album);
+		if (t)
+			track = t;
 	}
 }
 
 static struct tree_track *sorted_album_last_track(struct tree_track *track)
 {
-	struct tree_track *next = track;
+	struct tree_track *next = tree_track_primary(track);
+	struct tree_track *t;
 
 	while (true) {
 		next = (struct tree_track *)simple_list_get_next(&lib_editable.head,
 			   (struct simple_track *)next, NULL, false);
 		if (next == NULL)
 			return track;
-		if (next->album == track->album)
-			track = next;
+		t = find_in_album(next, track->album);
+		if (t)
+			track = t;
 	}
 }
 
@@ -439,13 +608,21 @@ void lib_reshuffle(void)
 	shuffle_list_reshuffle(&lib_shuffle_root);
 	shuffle_list_reshuffle(&lib_album_shuffle_root);
 	if (lib_cur_track) {
-		shuffle_insert(&lib_shuffle_root, NULL, &lib_cur_track->simple_track.shuffle_info);
+		shuffle_insert(&lib_shuffle_root, NULL, &lib_cur_track->primary->simple_track.shuffle_info);
 		shuffle_insert(&lib_album_shuffle_root, NULL, &lib_cur_track->album->shuffle_info);
 	}
 }
 
-void lib_sort_artists(void) {
-	tree_sort_artists(album_shuffle_list_add, album_shuffle_list_remove);
+/* position of the current track in the shuffle list which is in use */
+struct shuffle_info *lib_cur_shuffle_info(void)
+{
+	if (!lib_cur_track)
+		return NULL;
+	if (shuffle == SHUFFLE_TRACKS)
+		return &lib_cur_track->primary->simple_track.shuffle_info;
+	if (shuffle == SHUFFLE_ALBUMS)
+		return &CUR_ALBUM->shuffle_info;
+	return NULL;
 }
 
 static void free_lib_track(struct editable *e, struct list_head *item)
@@ -453,14 +630,14 @@ static void free_lib_track(struct editable *e, struct list_head *item)
 	struct tree_track *track = (struct tree_track *)to_simple_track(item);
 	struct track_info *ti = tree_track_info(track);
 
-	if (track == lib_cur_track)
+	if (track == tree_track_primary(lib_cur_track))
 		lib_cur_track = NULL;
 
 	if (remove_from_hash)
 		hash_remove(ti);
 
 	rb_erase(&track->simple_track.shuffle_info.tree_node, &lib_shuffle_root);
-	tree_remove(track, album_shuffle_list_remove);
+	tree_remove_all(track);
 
 	track_info_unref(ti);
 	free(track);
@@ -501,11 +678,11 @@ struct track_info *lib_goto_next(void)
 	}
 	if (shuffle == SHUFFLE_TRACKS) {
 		track = (struct tree_track *)shuffle_list_get_next(&lib_shuffle_root,
-				(struct shuffle_info *)lib_cur_track, aaa_mode_filter);
+				lib_cur_shuffle_info(), aaa_mode_track_filter);
+		track = prefer_cur_artist(track);
 	} else if (shuffle == SHUFFLE_ALBUMS) {
 		if (play_sorted)
-			track = (struct tree_track *)simple_list_get_next(&lib_editable.head,
-					(struct simple_track *)lib_cur_track, cur_album_filter, false);
+			track = sorted_get_next(lib_cur_track, cur_album_filter, false);
 		else
 			track = normal_get_next(AAA_MODE_ALBUM, false, false);
 		if (track == NULL) {
@@ -514,8 +691,7 @@ struct track_info *lib_goto_next(void)
 				track = sorted_album_first_track(track);
 		}
 	} else if (play_sorted) {
-		track = (struct tree_track *)simple_list_get_next(&lib_editable.head,
-				(struct simple_track *)lib_cur_track, aaa_mode_filter, true);
+		track = sorted_get_next(lib_cur_track, aaa_mode_track_filter, true);
 	} else {
 		track = normal_get_next(aaa_mode, true, false);
 	}
@@ -532,11 +708,11 @@ struct track_info *lib_goto_prev(void)
 	}
 	if (shuffle == SHUFFLE_TRACKS) {
 		track = (struct tree_track *)shuffle_list_get_prev(&lib_shuffle_root,
-				(struct shuffle_info *)lib_cur_track, aaa_mode_filter);
+				lib_cur_shuffle_info(), aaa_mode_track_filter);
+		track = prefer_cur_artist(track);
 	} else if (shuffle == SHUFFLE_ALBUMS) {
 		if (play_sorted)
-			track = (struct tree_track *)simple_list_get_prev(&lib_editable.head,
-					(struct simple_track *)lib_cur_track, cur_album_filter, false);
+			track = sorted_get_prev(lib_cur_track, cur_album_filter, false);
 		else
 			track = normal_get_prev(AAA_MODE_ALBUM, false, false);
 		if (track == NULL) {
@@ -545,8 +721,7 @@ struct track_info *lib_goto_prev(void)
 				track = sorted_album_last_track(track);
 		}
 	} else if (play_sorted) {
-		track = (struct tree_track *)simple_list_get_prev(&lib_editable.head,
-				(struct simple_track *)lib_cur_track, aaa_mode_filter, true);
+		track = sorted_get_prev(lib_cur_track, aaa_mode_track_filter, true);
 	} else {
 		track = normal_get_prev(aaa_mode, true, false);
 	}
@@ -569,8 +744,7 @@ struct track_info *lib_goto_next_album(void)
 			track = sorted_album_first_track(track);
 	} else if (play_sorted) {
 		track = sorted_album_last_track(lib_cur_track);
-		track = (struct tree_track *)simple_list_get_next(&lib_editable.head,
-				(struct simple_track *)track, aaa_mode_filter, true);
+		track = sorted_get_next(track, aaa_mode_track_filter, true);
 	} else {
 		track = normal_get_next(aaa_mode, true, true);
 	}
@@ -596,8 +770,7 @@ struct track_info *lib_goto_prev_album(void)
 			track = album_first_track(track->album);
 	} else if (play_sorted) {
 		track = sorted_album_first_track(lib_cur_track);
-		track = (struct tree_track *)simple_list_get_prev(&lib_editable.head,
-				(struct simple_track *)track, aaa_mode_filter, true);
+		track = sorted_get_prev(track, aaa_mode_track_filter, true);
 		track = sorted_album_first_track(track);
 	} else {
 		track = normal_get_prev(aaa_mode, true, true);
@@ -669,9 +842,30 @@ struct track_info *lib_get_cur_stored_track(void)
 	return NULL;
 }
 
+static int tree_track_nr(const struct tree_track *track)
+{
+	const struct tree_track *t;
+	int nr = 0;
+
+	for (t = track->primary; t != track; t = t->next)
+		nr++;
+	return nr;
+}
+
+/* falls back to the primary */
+static struct tree_track *find_tree_track(struct track_info *ti, int nr)
+{
+	struct tree_track *track = lib_find_track(ti);
+	struct tree_track *t = track;
+
+	while (t && nr--)
+		t = t->next;
+	return t ? t : track;
+}
+
 static void restore_cur_track(struct track_info *ti)
 {
-	struct tree_track *tt = lib_find_track(ti);
+	struct tree_track *tt = find_tree_track(ti, cur_track_nr);
 	if (tt)
 		lib_cur_track = tt;
 }
@@ -684,8 +878,10 @@ static int is_filtered_cb(void *data, struct track_info *ti)
 static void do_lib_filter(int clear_before)
 {
 	/* try to save cur_track */
-	if (lib_cur_track)
+	if (lib_cur_track) {
 		lib_store_cur_track(tree_track_info(lib_cur_track));
+		cur_track_nr = tree_track_nr(lib_cur_track);
+	}
 
 	if (clear_before)
 		d_print("filter results could grow, clear tracks and re-add (slow)\n");
@@ -706,6 +902,12 @@ static void do_lib_filter(int clear_before)
 	/* restore cur_track */
 	if (cur_track_ti && !lib_cur_track)
 		restore_cur_track(cur_track_ti);
+}
+
+/* add all tracks to the views again */
+void lib_rebuild(void)
+{
+	do_lib_filter(1);
 }
 
 static void unset_live_filter(void)
@@ -753,7 +955,7 @@ static void set_sel_track(struct tree_track *tt)
 		tree_sel_track(tt, auto_expand_albums_selcur);
 		break;
 	case SORTED_VIEW:
-		sorted_track_to_iter(tt, &iter);
+		sorted_track_to_iter(tt->primary, &iter);
 		window_set_sel(lib_editable.shared->win, &iter);
 		break;
 	}
@@ -765,13 +967,14 @@ static void store_sel_track(void)
 	if (tt) {
 		sel_track_ti = tree_track_info(tt);
 		track_info_ref(sel_track_ti);
+		sel_track_nr = tree_track_nr(tt);
 	}
 }
 
 static void restore_sel_track(void)
 {
 	if (sel_track_ti) {
-		struct tree_track *tt = lib_find_track(sel_track_ti);
+		struct tree_track *tt = find_tree_track(sel_track_ti, sel_track_nr);
 		if (tt) {
 			set_sel_track(tt);
 			track_info_unref(sel_track_ti);
@@ -867,7 +1070,7 @@ void sorted_sel_current(void)
 	if (lib_cur_track) {
 		struct iter iter;
 
-		sorted_track_to_iter(lib_cur_track, &iter);
+		sorted_track_to_iter(lib_cur_track->primary, &iter);
 		window_set_sel(lib_editable.shared->win, &iter);
 	}
 }

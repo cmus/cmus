@@ -32,7 +32,20 @@ struct tree_track {
 	struct rb_node tree_node;
 
 	struct album *album;
+
+	/*
+	 * A track which is listed under several artists has one tree_track for
+	 * each of them. Only the first one, the primary, is in lib_editable
+	 * and lib_shuffle_root. It owns the others, which are only in the tree.
+	 */
+	struct tree_track *primary;
+	struct tree_track *next;
 };
+
+static inline struct tree_track *tree_track_primary(struct tree_track *track)
+{
+	return track ? track->primary : NULL;
+}
 
 static inline struct track_info *tree_track_info(const struct tree_track *track)
 {
@@ -122,7 +135,8 @@ void lib_set_add_filter(struct expr *expr);
 int lib_remove(struct track_info *ti);
 void lib_clear_store(void);
 void lib_reshuffle(void);
-void lib_sort_artists(void);
+struct shuffle_info *lib_cur_shuffle_info(void);
+void lib_rebuild(void);
 void lib_set_view(int view);
 int lib_for_each(int (*cb)(void *data, struct track_info *ti), void *data,
 		void *opaque);
@@ -138,8 +152,10 @@ struct tree_track *tree_get_selected(void);
 struct track_info *tree_activate_selected(void);
 const char *tree_artist_name(const struct track_info* ti);
 const char *tree_album_name(const struct track_info* ti);
-void tree_sort_artists(void (*add_album_cb)(struct album *), void (*remove_album_cb)(struct album *));
-void tree_add_track(struct tree_track *track, void (*add_album_cb)(struct album *));
+void tree_sort_artists(void);
+bool tree_add_track(struct tree_track *track, const char *artist_name,
+		const char *artistsort_name, void (*add_album_cb)(struct album *));
+struct tree_track *tree_find_in_artist(struct tree_track *track, const struct artist *artist);
 void tree_remove(struct tree_track *track, void (*remove_album_cb)(struct album *));
 void tree_remove_sel(void);
 void tree_toggle_active_window(void);

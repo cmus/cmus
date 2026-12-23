@@ -1136,6 +1136,24 @@ ignore_duplicates (false)
 	if it has a matching artist, album, disc number, track number, and track
 	name.
 
+albumartist_separators ()
+	Characters which separate the artists in a single `albumartist` tag, or
+	`artist` tag if there is no `albumartist`. If set, the tree view (1)
+	lists a track under each of its artists. Streams and tracks listed under
+	<Various Artists> are not split. Sort names are split as well if there
+	is one for each artist and "," is not a separator.
+
+	It is still one track, so removing it from one artist removes it from
+	the library. An album is played once for each artist in tree view order
+	and with shuffle=albums. *ignore_duplicates* compares only the first
+	artist.
+
+	List "Artist A; Artist B" under both artists
+		:set albumartist_separators=;
+
+	Note: This also splits names which contain one of the characters, for
+	example AC/DC if "/" is used.
+
 lib_add_filter [`Filter`]
 	Apply filter when adding files to the library. See *FILTERS*.
 
