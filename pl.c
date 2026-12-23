@@ -210,7 +210,7 @@ static void pl_add_track(struct playlist *pl, struct track_info *ti)
 
 	track_info_ref(ti);
 	simple_track_init(track, ti);
-	shuffle_list_add(&track->shuffle_info, &pl->shuffle_root, NULL);
+	shuffle_list_add(&track->shuffle_info, &pl->shuffle_root);
 	editable_add(&pl->editable, track);
 }
 
