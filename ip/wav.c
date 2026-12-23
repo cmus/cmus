@@ -284,7 +284,7 @@ static int wav_read(struct input_plugin_data *ip_data, char *buffer, int _count)
 {
 	struct wav_private *priv = ip_data->private;
 	unsigned int count = _count;
-	int rc;
+	int rc, rest;
 
 	if (priv->pos >= priv->pcm_size) {
 		/* eof */
@@ -297,6 +297,11 @@ static int wav_read(struct input_plugin_data *ip_data, char *buffer, int _count)
 		d_print("read error\n");
 		return -IP_ERROR_ERRNO;
 	}
+	/* the last frame of a truncated file can be incomplete */
+	rest = rc % priv->frame_size;
+	if (rest && lseek(ip_data->fd, -rest, SEEK_CUR) == -1)
+		return -IP_ERROR_ERRNO;
+	rc -= rest;
 	if (rc == 0) {
 		d_print("eof\n");
 		return 0;
