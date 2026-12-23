@@ -709,33 +709,25 @@ static inline const char *artist_sort_collkey(const struct artist *a)
 	return a->collkey_name;
 }
 
-static struct artist *do_find_artist(const struct artist *artist,
-		                     struct rb_root *root,
-				     struct rb_node ***p_new,
-				     struct rb_node **p_parent)
+static struct artist *find_artist(const struct artist *artist)
 {
-	struct rb_node **new = &(root->rb_node), *parent = NULL;
+	struct rb_node *node = lib_artist_root.rb_node;
 	const char *a = artist_sort_name(artist);
 	const char *collkey_a = artist_sort_collkey(artist);
 
-	while (*new) {
-		struct artist *cur_artist = to_artist(*new);
+	while (node) {
+		struct artist *cur_artist = to_artist(node);
 		const char *b = artist_sort_name(cur_artist);
 		const char *collkey_b = artist_sort_collkey(cur_artist);
 		int result = special_name_cmp(a, collkey_a, b, collkey_b);
 
-		parent = *new;
 		if (result < 0)
-			new = &((*new)->rb_left);
+			node = node->rb_left;
 		else if (result > 0)
-			new = &((*new)->rb_right);
+			node = node->rb_right;
 		else
 			return cur_artist;
 	}
-	if (p_new)
-		*p_new = new;
-	if (p_parent)
-		*p_parent = parent;
 	return NULL;
 }
 
@@ -757,7 +749,7 @@ static int tree_search_matches(void *data, struct iter *iter, const char *text)
 	if (auto_expand_albums_search) {
 		/* collapse old search result */
 		if (collapse_artist) {
-			struct artist *artist = do_find_artist(collapse_artist, &lib_artist_root, NULL, NULL);
+			struct artist *artist = find_artist(collapse_artist);
 			if (artist && artist != track->album->artist) {
 				if (artist->expanded)
 					tree_set_expand_artist(artist, 0);
@@ -783,26 +775,27 @@ static int tree_search_matches(void *data, struct iter *iter, const char *text)
 }
 /* search (tree) }}} */
 
-static void insert_artist(struct artist *artist, struct rb_root *root)
-{
-	struct rb_node **new = &(root->rb_node), *parent = NULL;
-	struct artist *found;
-
-	found = do_find_artist(artist, root, &new, &parent);
-	if (!found) {
-		rb_link_node(&artist->tree_node, parent, new);
-		rb_insert_color(&artist->tree_node, root);
-	}
-}
-
+/* artists can get the same sort name if smart_artist_sort changes, keep both */
 static void add_artist(struct artist *artist)
 {
-	insert_artist(artist, &lib_artist_root);
-}
+	struct rb_node **new = &(lib_artist_root.rb_node), *parent = NULL;
+	const char *a = artist_sort_name(artist);
+	const char *collkey_a = artist_sort_collkey(artist);
 
-static struct artist *find_artist(const struct artist *artist)
-{
-	return do_find_artist(artist, &lib_artist_root, NULL, NULL);
+	while (*new) {
+		struct artist *cur_artist = to_artist(*new);
+		const char *b = artist_sort_name(cur_artist);
+		const char *collkey_b = artist_sort_collkey(cur_artist);
+
+		parent = *new;
+		if (special_name_cmp(a, collkey_a, b, collkey_b) < 0)
+			new = &((*new)->rb_left);
+		else
+			new = &((*new)->rb_right);
+	}
+
+	rb_link_node(&artist->tree_node, parent, new);
+	rb_insert_color(&artist->tree_node, &lib_artist_root);
 }
 
 static struct album *do_find_album(const struct album *album,
@@ -1246,29 +1239,32 @@ void tree_remove_sel(void)
 	}
 }
 
-void tree_sort_artists(void (*add_album_cb)(struct album *),
-		void (*remove_album_cb)(struct album *))
+static void sort_albums(struct artist *artist)
 {
-	struct rb_node *a_node, *a_tmp;
+	struct rb_root old_root = artist->album_root;
+	struct rb_node *node, *tmp;
 
-	rb_for_each_safe(a_node, a_tmp, &lib_artist_root) {
-		struct rb_node *l_node, *l_tmp;
-		struct artist *artist = to_artist(a_node);
-
-		rb_for_each_safe(l_node, l_tmp, &artist->album_root) {
-			struct rb_node *t_node, *t_tmp;
-			struct album *album = to_album(l_node);
-
-			remove_album(album);
-			add_album(album);
-			rb_for_each_safe(t_node, t_tmp, &album->track_root) {
-				struct tree_track *track = to_tree_track(t_node);
-
-				tree_remove(track, remove_album_cb);
-				tree_add_track(track, add_album_cb);
-			}
-		}
+	rb_root_init(&artist->album_root);
+	rb_for_each_safe(node, tmp, &old_root) {
+		rb_erase(node, &old_root);
+		add_album(to_album(node));
 	}
+}
+
+void tree_sort_artists(void)
+{
+	struct rb_root old_root = lib_artist_root;
+	struct rb_node *node, *tmp;
+
+	rb_root_init(&lib_artist_root);
+	rb_for_each_safe(node, tmp, &old_root) {
+		rb_erase(node, &old_root);
+		sort_albums(to_artist(node));
+		add_artist(to_artist(node));
+	}
+
+	window_changed(lib_tree_win);
+	window_changed(lib_track_win);
 }
 
 void tree_sel_current(int auto_expand_albums)

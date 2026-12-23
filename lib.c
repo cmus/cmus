@@ -468,10 +468,6 @@ struct shuffle_info *lib_cur_shuffle_info(void)
 	return NULL;
 }
 
-void lib_sort_artists(void) {
-	tree_sort_artists(album_shuffle_list_add, album_shuffle_list_remove);
-}
-
 static void free_lib_track(struct editable *e, struct list_head *item)
 {
 	struct tree_track *track = (struct tree_track *)to_simple_track(item);

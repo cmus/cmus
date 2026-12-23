@@ -790,13 +790,13 @@ static void get_smart_artist_sort(void *data, char *buf, size_t size)
 static void set_smart_artist_sort(void *data, const char *buf)
 {
 	if (parse_bool(buf, &smart_artist_sort))
-		lib_sort_artists();
+		tree_sort_artists();
 }
 
 static void toggle_smart_artist_sort(void *data)
 {
 	smart_artist_sort ^= 1;
-	lib_sort_artists();
+	tree_sort_artists();
 }
 
 static void get_sort_albums_by_name(void *data, char *buf, size_t size)
@@ -807,13 +807,13 @@ static void get_sort_albums_by_name(void *data, char *buf, size_t size)
 static void set_sort_albums_by_name(void *data, const char *buf)
 {
 	parse_bool(buf, &sort_albums_by_name);
-	lib_sort_artists();
+	tree_sort_artists();
 }
 
 static void toggle_sort_albums_by_name(void *data)
 {
 	sort_albums_by_name ^= 1;
-	lib_sort_artists();
+	tree_sort_artists();
 }
 
 static void get_display_artist_sort_name(void *data, char *buf, size_t size)
