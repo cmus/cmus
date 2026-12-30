@@ -207,7 +207,7 @@ static int read_tag_data(struct apetag *ape, int fd)
 	struct ape_header *h = &ape->header;
 	ssize_t n;
 
-	if (h->size > 1024 * 1024)
+	if (h->size > 16 * 1024 * 1024)
 		return -2;
 	if (h->count > INT_MAX)
 		return -2;
