@@ -332,14 +332,6 @@ static int wavpack_read_comments(struct input_plugin_data *ip_data,
 	if (count == -1)
 		goto error;
 
-	if (!rc) {
-		for (i = 0; i < NUM_ID3_KEYS; i++) {
-			char *val = id3_get_comment(&id3, i);
-			if (val)
-				comments_add(&c, id3_key_names[i], val);
-		}
-	}
-
 	for (i = 0; i < count; i++) {
 		char *k, *v;
 		k = ape_get_comment(&ape, &v);
@@ -347,6 +339,15 @@ static int wavpack_read_comments(struct input_plugin_data *ip_data,
 			break;
 		comments_add(&c, k, v);
 		free(k);
+	}
+
+	/* Add ID3v1 last so it only fills fields missing from APEv2. */
+	if (!rc) {
+		for (i = 0; i < NUM_ID3_KEYS; i++) {
+			char *val = id3_get_comment(&id3, i);
+			if (val)
+				comments_add(&c, id3_key_names[i], val);
+		}
 	}
 
 	id3_free(&id3);
