@@ -510,7 +510,7 @@ void cmus_raise_vte(void)
 			void *x11;
 
 			x11_init_done = 1;
-			x11 = dlopen("libX11.so", RTLD_LAZY);
+			x11 = dlopen("libX11.so.6", RTLD_LAZY);
 
 			if (x11) {
 				int (*x11_error)(void *);
