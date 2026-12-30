@@ -51,6 +51,7 @@ struct apetag {
 
 #define APETAG(name) struct apetag name = { .buf = NULL, .pos = 0, }
 
+/* Item count (0 if absent), -1 for I/O errors, -2 for invalid tags. */
 int ape_read_tags(struct apetag *ape, int fd, int slow);
 char *ape_get_comment(struct apetag *ape, char **val);
 

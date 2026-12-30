@@ -24,6 +24,7 @@
 #include "utils.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -37,7 +38,7 @@ static const char preamble[PREAMBLE_SIZE] = { 'A', 'P', 'E', 'T', 'A', 'G', 'E',
 /* NOTE: not sizeof(struct ape_header)! */
 #define HEADER_SIZE (32)
 
-/* returns position of APE header or -1 if not found */
+/* returns position of APE header, -1 on I/O error or -2 if not found */
 static off_t find_ape_tag_slow(int fd)
 {
 	char buf[4096];
@@ -54,10 +55,10 @@ static off_t find_ape_tag_slow(int fd)
 		if (got == -1) {
 			if (errno == EAGAIN || errno == EINTR)
 				continue;
-			break;
+			return -1;
 		}
 		if (got == 0)
-			break;
+			return -2;
 
 		for (i = 0; i < got; i++) {
 			if (buf[i] != preamble[match]) {
@@ -72,7 +73,6 @@ static off_t find_ape_tag_slow(int fd)
 		}
 		pos += got;
 	}
-	return -1;
 }
 
 static int ape_parse_header(const char *buf, struct ape_header *h)
@@ -90,39 +90,43 @@ static int ape_parse_header(const char *buf, struct ape_header *h)
 static int read_header(int fd, struct ape_header *h)
 {
 	char buf[HEADER_SIZE];
+	ssize_t n = read_all(fd, buf, sizeof(buf));
 
-	if (read_all(fd, buf, sizeof(buf)) != sizeof(buf))
+	if (n < 0)
+		return -1;
+	if (n != sizeof(buf))
 		return 0;
 
 	return ape_parse_header(buf, h);
 }
 
-/* sets fd right after the header and returns 1 if found,
- * otherwise returns 0
- */
+/* Leave fd after the header. Return 1 if found, 0 if absent, -1 on error. */
 static int find_ape_tag(int fd, struct ape_header *h, int slow)
 {
 	off_t pos;
+	int rc;
 
 	if (lseek(fd, -HEADER_SIZE, SEEK_END) == -1)
-		return 0;
-	if (read_header(fd, h))
-		return 1;
+		return errno == EINVAL ? 0 : -1;
+	rc = read_header(fd, h);
+	if (rc)
+		return rc;
 
 	/* try to skip ID3v1 tag at the end of the file */
 	if (lseek(fd, -(HEADER_SIZE + 128), SEEK_END) == -1)
-		return 0;
-	if (read_header(fd, h))
-		return 1;
+		return errno == EINVAL ? 0 : -1;
+	rc = read_header(fd, h);
+	if (rc)
+		return rc;
 
 	if (!slow)
 		return 0;
 
 	pos = find_ape_tag_slow(fd);
-	if (pos == -1)
+	if (pos == -2)
 		return 0;
-	if (lseek(fd, pos, SEEK_SET) == -1)
-		return 0;
+	if (pos == -1 || lseek(fd, pos, SEEK_SET) == -1)
+		return -1;
 	return read_header(fd, h);
 }
 
@@ -198,37 +202,45 @@ static int ape_parse_one(const char *buf, size_t size, char **keyp, char **valp)
 	return -1;
 }
 
-/* return the number of comments, or -1 */
-int ape_read_tags(struct apetag *ape, int fd, int slow)
+static int read_tag_data(struct apetag *ape, int fd)
 {
 	struct ape_header *h = &ape->header;
-	int rc = -1;
-	off_t old_pos;
+	ssize_t n;
 
-	/* save position */
-	old_pos = lseek(fd, 0, SEEK_CUR);
-
-	if (!find_ape_tag(fd, h, slow))
-		goto fail;
-
-	/* ignore insane tags */
-	if (h->size > 1024 * 1024)
-		goto fail;
+	if (h->size > 16 * 1024 * 1024)
+		return -2;
+	if (h->count > INT_MAX)
+		return -2;
 
 	if (AF_IS_FOOTER(h->flags)) {
 		/* seek back right after the header */
 		if (lseek(fd, -(off_t)h->size, SEEK_CUR) == -1)
-			goto fail;
+			return errno == EINVAL ? -2 : -1;
 	}
 
 	ape->buf = xnew(char, h->size);
-	if (read_all(fd, ape->buf, h->size) != h->size)
-		goto fail;
+	n = read_all(fd, ape->buf, h->size);
+	if (n != h->size)
+		return n < 0 ? -1 : -2;
+	return h->count;
+}
 
-	rc = h->count;
+int ape_read_tags(struct apetag *ape, int fd, int slow)
+{
+	off_t old_pos = lseek(fd, 0, SEEK_CUR);
+	int rc, save;
 
-fail:
-	lseek(fd, old_pos, SEEK_SET);
+	if (old_pos == -1)
+		return -1;
+
+	rc = find_ape_tag(fd, &ape->header, slow);
+	if (rc > 0)
+		rc = read_tag_data(ape, fd);
+
+	save = errno;
+	if (lseek(fd, old_pos, SEEK_SET) == -1)
+		return -1;
+	errno = save;
 	return rc;
 }
 
