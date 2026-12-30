@@ -313,7 +313,7 @@ static int wavpack_read_comments(struct input_plugin_data *ip_data,
 	struct id3tag id3;
 	APETAG(ape);
 	GROWING_KEYVALS(c);
-	int fd, rc, save, i;
+	int fd, rc, save, i, count;
 
 	fd = open(ip_data->filename, O_RDONLY);
 	if (fd == -1)
@@ -325,29 +325,22 @@ static int wavpack_read_comments(struct input_plugin_data *ip_data,
 	save = errno;
 	close(fd);
 	errno = save;
-	if (rc) {
-		if (rc == -1) {
-			d_print("error: %s\n", strerror(errno));
-			return -1;
+	if (rc == -1)
+		goto error;
+
+	count = ape_read_tags(&ape, ip_data->fd, 1);
+	if (count == -1)
+		goto error;
+
+	if (!rc) {
+		for (i = 0; i < NUM_ID3_KEYS; i++) {
+			char *val = id3_get_comment(&id3, i);
+			if (val)
+				comments_add(&c, id3_key_names[i], val);
 		}
-		d_print("corrupted tag?\n");
-		goto next;
 	}
 
-	for (i = 0; i < NUM_ID3_KEYS; i++) {
-		char *val = id3_get_comment(&id3, i);
-		if (val)
-			comments_add(&c, id3_key_names[i], val);
-	}
-
-next:
-	id3_free(&id3);
-
-	rc = ape_read_tags(&ape, ip_data->fd, 1);
-	if (rc < 0)
-		goto out;
-
-	for (i = 0; i < rc; i++) {
+	for (i = 0; i < count; i++) {
 		char *k, *v;
 		k = ape_get_comment(&ape, &v);
 		if (!k)
@@ -356,12 +349,20 @@ next:
 		free(k);
 	}
 
-out:
+	id3_free(&id3);
 	ape_free(&ape);
 
 	keyvals_terminate(&c);
 	*comments = c.keyvals;
 	return 0;
+
+error:
+	save = errno;
+	d_print("error: %s\n", strerror(save));
+	id3_free(&id3);
+	ape_free(&ape);
+	errno = save;
+	return -1;
 }
 
 static int wavpack_duration(struct input_plugin_data *ip_data)
