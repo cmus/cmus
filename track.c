@@ -259,11 +259,12 @@ void sorted_list_remove_track(struct list_head *head, struct rb_root *tree_root,
 		next_track = (track->node.next != head) ? to_simple_track(track->node.next) : NULL;
 		tree_next = rb_next(&track->tree_node);
 
-		if (next_track && (!tree_next || tree_node_to_simple_track(tree_next) != next_track)) {
+		if (next_track && (!tree_next || tree_node_to_simple_track(tree_next) != next_track))
 			rb_replace_node(&track->tree_node, &next_track->tree_node, tree_root);
-			RB_CLEAR_NODE(&track->tree_node);
-		} else
+		else
 			rb_erase(&track->tree_node, tree_root);
+		/* duplicates are not linked to the tree when added again */
+		RB_CLEAR_NODE(&track->tree_node);
 	}
 	list_del(&track->node);
 }
